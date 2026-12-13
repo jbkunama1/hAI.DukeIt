@@ -1,0 +1,6 @@
+{
+  "name": "NUKE EM 3D",
+  "description": "A retro 1990s 3D first-person boomer shooter inspired by Duke Nukem 3D, set across neon-lit Hollywood rooftops and city streets.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
