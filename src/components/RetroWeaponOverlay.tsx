@@ -928,6 +928,12 @@ export const RetroWeaponOverlay = React.forwardRef<RetroWeaponOverlayHandle>(fun
         case 'devastator':
           drawDevastator(ctx, ox, oy, s);
           break;
+        case 'shrinker':
+          drawShrinker(ctx, ox, oy, s);
+          break;
+        case 'tripbomb':
+          drawTripbomb(ctx, ox, oy, s);
+          break;
       }
       ctx.restore();
 
@@ -937,6 +943,49 @@ export const RetroWeaponOverlay = React.forwardRef<RetroWeaponOverlayHandle>(fun
       }
     },
   }));
+
+function drawShrinker(ctx: CanvasRenderingContext2D, ox: number, oy: number, s: WeaponOverlayState): void {
+  const lit = s.muzzleFlash > 0.01;
+  const x = 188 + ox;
+  const y = 114 + oy + s.recoil * 12;
+  if (lit) {
+    drawMuzzleStar(ctx, x - 16, y - 44, 26 + s.muzzleFlash * 10, s.time * 60, '#047857', '#10b981', '#ecfdf5');
+  }
+  poly(
+    ctx,
+    [
+      [x - 24, y - 34],
+      [x + 12, y - 38],
+      [x + 36, y + 62],
+      [x - 20, y + 62],
+    ],
+    lit ? '#15803d' : '#14532d',
+    '#09090b',
+  );
+  const pulse = Math.sin(s.time * 18) * 0.5 + 0.5;
+  px(ctx, x - 12, y - 22, 18, 32, lit ? '#6ee7b7' : pulse > 0.5 ? '#10b981' : '#047857');
+  drawGlovedHand(ctx, x + 6, y + 26, lit, false);
+}
+
+function drawTripbomb(ctx: CanvasRenderingContext2D, ox: number, oy: number, s: WeaponOverlayState): void {
+  const x = 192 + ox;
+  const y = 114 + oy + s.recoil * 10;
+  poly(
+    ctx,
+    [
+      [x - 20, y - 20],
+      [x + 20, y - 20],
+      [x + 24, y + 36],
+      [x - 24, y + 36],
+    ],
+    '#eab308',
+    '#09090b',
+  );
+  const blink = Math.sin(s.time * 14) > 0;
+  px(ctx, x - 6, y - 6, 12, 12, '#18181b');
+  px(ctx, x - 3, y - 3, 6, 6, blink ? '#ef4444' : '#7f1d1d');
+  drawGlovedHand(ctx, x + 4, y + 20, false, false);
+}
 
   useEffect(() => {
     const canvas = canvasRef.current;

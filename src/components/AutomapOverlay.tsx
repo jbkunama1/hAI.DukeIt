@@ -79,6 +79,28 @@ export const AutomapOverlay: React.FC<AutomapOverlayProps> = ({
     ctx.strokeRect(toX(b.minX), toY(b.minZ), worldW * scale, worldH * scale);
     ctx.restore();
 
+    // Underwater Water Zones (translucent cyan/blue basins)
+    if (automap.waterZones && automap.waterZones.length > 0) {
+      ctx.save();
+      for (const wz of automap.waterZones) {
+        const wx = toX(wz.minX);
+        const wy = toY(wz.minZ);
+        const ww = Math.max(4, (wz.maxX - wz.minX) * scale);
+        const wh = Math.max(4, (wz.maxZ - wz.minZ) * scale);
+        ctx.fillStyle = 'rgba(14, 165, 233, 0.24)';
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 1.4;
+        ctx.fillRect(wx, wy, ww, wh);
+        ctx.strokeRect(wx, wy, ww, wh);
+        ctx.fillStyle = '#7dd3fc';
+        ctx.font = 'bold 8px monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(wz.label || 'WATER', wx + ww * 0.5, wy + wh * 0.5);
+      }
+      ctx.restore();
+    }
+
     // Discovered Secrets (highlighted emerald/lime regions)
     for (const sec of automap.discoveredSecrets) {
       const sx = toX(sec.minX);
@@ -218,6 +240,108 @@ export const AutomapOverlay: React.FC<AutomapOverlayProps> = ({
       ctx.restore();
     }
 
+    // Elevators (cyan/amber LIFT shaft icons with up/down indicator)
+    if (automap.elevators && automap.elevators.length > 0) {
+      ctx.save();
+      for (const el of automap.elevators) {
+        const x = toX(el.minX);
+        const y = toY(el.minZ);
+        const w = Math.max(8, (el.maxX - el.minX) * scale);
+        const h = Math.max(8, (el.maxZ - el.minZ) * scale);
+        const cx = x + w * 0.5;
+        const cy = y + h * 0.5;
+        ctx.fillStyle = el.moving ? 'rgba(250, 204, 21, 0.28)' : 'rgba(56, 189, 248, 0.24)';
+        ctx.strokeStyle = el.moving ? '#facc15' : '#38bdf8';
+        ctx.lineWidth = 1.6;
+        ctx.fillRect(x, y, w, h);
+        ctx.strokeRect(x, y, w, h);
+        ctx.fillStyle = el.moving ? '#fef08a' : '#bae6fd';
+        ctx.font = 'bold 8px monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('⇅LIFT', cx, cy);
+      }
+      ctx.restore();
+    }
+
+    // Moving Metro Express Train (live position + warning highlight)
+    if (automap.train) {
+      const tr = automap.train;
+      const x = toX(tr.minX);
+      const y = toY(tr.minZ);
+      const w = Math.max(6, (tr.maxX - tr.minX) * scale);
+      const h = Math.max(12, (tr.maxZ - tr.minZ) * scale);
+      ctx.save();
+      ctx.fillStyle = tr.warning
+        ? 'rgba(239, 68, 68, 0.42)'
+        : tr.moving
+          ? 'rgba(251, 191, 36, 0.34)'
+          : 'rgba(249, 115, 22, 0.26)';
+      ctx.strokeStyle = tr.warning ? '#ef4444' : tr.moving ? '#facc15' : '#fb923c';
+      ctx.lineWidth = 2;
+      ctx.fillRect(x, y, w, h);
+      ctx.strokeRect(x, y, w, h);
+      ctx.fillStyle = tr.warning ? '#fecaca' : '#fed7aa';
+      ctx.font = 'bold 8px monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('METRO', x + w * 0.5, y + h * 0.5);
+      ctx.restore();
+    }
+
+    // Scanned Hostiles (when Security Camera Radar is active)
+    if (automap.enemies && automap.enemies.length > 0) {
+      ctx.save();
+      for (const en of automap.enemies) {
+        const mx = toX(en.x);
+        const my = toY(en.z);
+        if (en.type === 'boss') {
+          ctx.fillStyle = '#ef4444';
+          ctx.strokeStyle = '#fde047';
+          ctx.lineWidth = 1.6;
+          ctx.shadowColor = '#ef4444';
+          ctx.shadowBlur = 8;
+          ctx.beginPath();
+          ctx.moveTo(mx, my - 6.5);
+          ctx.lineTo(mx + 6.5, my);
+          ctx.lineTo(mx, my + 6.5);
+          ctx.lineTo(mx - 6.5, my);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = '#fef08a';
+          ctx.font = 'bold 8px monospace';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'bottom';
+          ctx.fillText('BOSS', mx, my - 8);
+          continue;
+        }
+        const color =
+          en.type === 'commander'
+            ? '#d946ef'
+            : en.type === 'octabrain'
+              ? '#e879f9'
+              : en.type === 'enforcer'
+                ? '#fbbf24'
+                : en.type === 'sentry'
+                  ? '#f43f5e'
+                  : en.type === 'pigcop'
+                    ? '#f87171'
+                    : '#fb923c';
+        const rad = en.type === 'commander' ? 4.6 : en.type === 'sentry' ? 3.1 : 4.0;
+        ctx.fillStyle = color;
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 1;
+        ctx.shadowColor = color;
+        ctx.shadowBlur = 5;
+        ctx.beginPath();
+        ctx.arc(mx, my, rad, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
     // Player Directional Arrow & View Cone
     {
       const px = toX(automap.playerX);
@@ -280,6 +404,9 @@ export const AutomapOverlay: React.FC<AutomapOverlayProps> = ({
             AUTOMAP · E1L{sectorIndex}: {sectorTitle}
           </span>
           <span className="text-[#86efac]">
+            {automap.enemyScanRemaining && automap.enemyScanRemaining > 0
+              ? `RADAR ${automap.enemyScanRemaining}s · `
+              : ''}
             SECRETS {secretsFound}/{secretsTotal} · [TAB] CLOSE
           </span>
         </div>
@@ -302,6 +429,24 @@ export const AutomapOverlay: React.FC<AutomapOverlayProps> = ({
             <span className="flex items-center gap-1">
               <span className="inline-block w-2.5 h-2.5 bg-[#4ade80]/30 border border-dashed border-[#86efac]" /> SECRET
             </span>
+            <span className="flex items-center gap-1 text-[#7dd3fc]">
+              <span className="inline-block w-2.5 h-2.5 bg-[#38bdf8]/25 border border-[#38bdf8]" /> LIFT
+            </span>
+            {automap.waterZones && automap.waterZones.length > 0 && (
+              <span className="flex items-center gap-1 text-[#38bdf8]">
+                <span className="inline-block w-2.5 h-2.5 bg-[#0ea5e9]/30 border border-[#38bdf8]" /> WATER
+              </span>
+            )}
+            {automap.train && (
+              <span className="flex items-center gap-1 text-[#fdba74]">
+                <span className="inline-block w-2.5 h-2.5 bg-[#fb923c]/30 border border-[#fb923c]" /> METRO
+              </span>
+            )}
+            {automap.enemies && automap.enemies.length > 0 && (
+              <span className="flex items-center gap-1 text-[#fca5a5]">
+                <span className="inline-block w-2 h-2 rounded-full bg-[#f87171]" /> HOSTILE
+              </span>
+            )}
           </div>
           <span className="text-[#fde047]">◆ EXIT</span>
         </div>

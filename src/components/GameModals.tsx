@@ -1,5 +1,5 @@
 import React, { useRef, useState } from 'react';
-import { Volume2, VolumeX, Upload, X, RotateCcw } from 'lucide-react';
+import { Volume2, VolumeX, Upload, X, RotateCcw, Play, Square, Save, Download, Settings, Sliders } from 'lucide-react';
 import { CustomAudioSlot, DIFFICULTIES, Difficulty, HudSnapshot } from '../game/types';
 import { SECTORS } from '../game/level';
 
@@ -13,9 +13,17 @@ interface GameModalsProps {
   onRestart: () => void;
   onReturnTitle: () => void;
   onToggleMute: () => void;
+  onToggleThemeSong: () => void;
   onLoadAudioFiles: (files: FileList | File[]) => Promise<number>;
   onLoadAudioSlot: (slot: CustomAudioSlot, file: File) => Promise<boolean>;
   onClearAudio: () => void;
+  onSaveGame: (slotId: number | 'quick' | 'auto') => void;
+  onLoadGame: (slotId: number | 'quick' | 'auto') => void;
+  onOpenSaveLoad: () => void;
+  onOpenSettings: () => void;
+  onSetVolume: (v: number) => void;
+  onSetMouseSensitivity: (s: number) => void;
+  onSetCrosshairStyle: (style: 'classic' | 'dot' | 'cross') => void;
 }
 
 const AUDIO_SLOTS: Array<{ slot: CustomAudioSlot; label: string; hint: string }> = [
@@ -41,6 +49,12 @@ function formatTime(totalSeconds: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
+function formatDate(timestamp?: number): string {
+  if (!timestamp) return 'Empty Slot';
+  const d = new Date(timestamp);
+  return `${d.toLocaleDateString()} ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+}
+
 export const GameModals: React.FC<GameModalsProps> = ({
   hud,
   onStartMission,
@@ -51,12 +65,21 @@ export const GameModals: React.FC<GameModalsProps> = ({
   onRestart,
   onReturnTitle,
   onToggleMute,
+  onToggleThemeSong,
   onLoadAudioFiles,
   onLoadAudioSlot,
   onClearAudio,
+  onSaveGame,
+  onLoadGame,
+  onOpenSaveLoad,
+  onOpenSettings,
+  onSetVolume,
+  onSetMouseSensitivity,
+  onSetCrosshairStyle,
 }) => {
   const [showAudioPack, setShowAudioPack] = useState(false);
   const [packStatus, setPackStatus] = useState<string | null>(null);
+  const [saveLoadMode, setSaveLoadMode] = useState<'save' | 'load'>('save');
   const bulkInputRef = useRef<HTMLInputElement | null>(null);
 
   if (hud.phase === 'playing') return null;
@@ -83,11 +106,11 @@ export const GameModals: React.FC<GameModalsProps> = ({
     if (!showAudioPack) return null;
     return (
       <div
-        className="fixed inset-0 z-30 flex items-center justify-center p-4"
-        style={{ backgroundColor: 'rgba(5, 7, 12, 0.86)' }}
+        className="fixed inset-0 z-40 flex items-center justify-center p-4"
+        style={{ backgroundColor: 'rgba(5, 7, 12, 0.88)' }}
       >
         <div
-          className="w-full max-w-xl max-h-[86vh] flex flex-col rounded-xl border border-zinc-700/90 p-6"
+          className="w-full max-w-xl max-h-[86vh] flex flex-col rounded-xl border border-zinc-700/90 p-6 shadow-2xl"
           style={{ backgroundColor: 'rgba(13, 16, 24, 0.98)' }}
         >
           <div className="flex items-start justify-between gap-4">
@@ -109,7 +132,6 @@ export const GameModals: React.FC<GameModalsProps> = ({
             </button>
           </div>
 
-          {/* Bulk Auto-Match File Picker */}
           <div className="mt-4 flex flex-wrap items-center gap-3 p-3.5 rounded-lg border border-amber-500/30 bg-zinc-900/80">
             <input
               ref={bulkInputRef}
@@ -148,13 +170,8 @@ export const GameModals: React.FC<GameModalsProps> = ({
             )}
           </div>
 
-          {packStatus && (
-            <div className="mt-2.5 text-xs font-medium text-amber-300">
-              {packStatus}
-            </div>
-          )}
+          {packStatus && <div className="mt-2.5 text-xs font-medium text-amber-300">{packStatus}</div>}
 
-          {/* Individual Slot Pickers */}
           <div className="mt-4 overflow-y-auto pr-1 divide-y divide-zinc-800/80">
             {AUDIO_SLOTS.map(({ slot, label, hint }) => {
               const assigned = hud.customAudioMap[slot];
@@ -166,7 +183,7 @@ export const GameModals: React.FC<GameModalsProps> = ({
                       {assigned
                         ? `Loaded: ${assigned}`
                         : slot === 'music'
-                          ? 'Built-in theme: Heavy Caliber · override optional'
+                          ? 'Built-in synth (Heavy Caliber on Rampage) · override optional'
                           : `Built-in synth · ${hint}`}
                     </div>
                   </div>
@@ -202,10 +219,259 @@ export const GameModals: React.FC<GameModalsProps> = ({
   };
 
   // =========================================================================
-  // TITLE SCREEN OVERLAY (Staged over live 3D Starlite Cinema & Rooftop Pan)
+  // SAVE / LOAD MANAGER MODAL
+  // =========================================================================
+  if (hud.phase === 'save_load') {
+    return (
+      <div
+        className="fixed inset-0 z-30 flex items-center justify-center p-4"
+        style={{ backgroundColor: 'rgba(7, 9, 14, 0.84)' }}
+      >
+        <div
+          className="w-full max-w-xl flex flex-col rounded-xl border border-zinc-700/90 p-7 shadow-2xl"
+          style={{ backgroundColor: 'rgba(13, 16, 24, 0.98)' }}
+        >
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <h2 className="font-display text-2xl font-bold text-amber-400">
+                {saveLoadMode === 'save' ? 'Save Mission' : 'Load Mission'}
+              </h2>
+              <p className="text-xs text-zinc-400 mt-0.5">
+                Manage your tactical checkpoints and quicksaves across 5 manual slots.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setSaveLoadMode('save')}
+                className={`px-3 py-1.5 rounded text-xs font-display font-bold cursor-pointer transition-colors ${
+                  saveLoadMode === 'save' ? 'bg-amber-500 text-zinc-950' : 'border border-zinc-700 text-zinc-300'
+                }`}
+              >
+                Save
+              </button>
+              <button
+                type="button"
+                onClick={() => setSaveLoadMode('load')}
+                className={`px-3 py-1.5 rounded text-xs font-display font-bold cursor-pointer transition-colors ${
+                  saveLoadMode === 'load' ? 'bg-amber-500 text-zinc-950' : 'border border-zinc-700 text-zinc-300'
+                }`}
+              >
+                Load
+              </button>
+            </div>
+          </div>
+
+          <div className="mt-5 space-y-2.5">
+            {hud.saveSlots.map((slot) => {
+              const label =
+                slot.slotId === 'quick'
+                  ? 'Quicksave (F5)'
+                  : slot.slotId === 'auto'
+                    ? 'Autosave (Level Entry)'
+                    : `Slot ${slot.slotId}`;
+
+              return (
+                <div
+                  key={String(slot.slotId)}
+                  className="flex items-center justify-between p-3.5 rounded-lg border border-zinc-800 bg-[#11141e] hover:border-zinc-700 transition-colors"
+                >
+                  <div className="min-w-0 pr-4">
+                    <div className="text-sm font-bold text-zinc-100 flex items-center gap-2">
+                      <span>{label}</span>
+                      {slot.exists && (
+                        <span className="text-xs px-2 py-0.5 rounded bg-zinc-800 text-amber-300 font-mono-hud">
+                          Score: {slot.score ?? 0}
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-xs text-zinc-400 mt-0.5 truncate">
+                      {slot.exists
+                        ? `${slot.sectorTitle} · ${formatDate(slot.timestamp)}`
+                        : 'Empty tactical slot'}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    {saveLoadMode === 'save' ? (
+                      <button
+                        type="button"
+                        onClick={() => onSaveGame(slot.slotId)}
+                        className="px-3.5 py-1.5 rounded bg-amber-500 hover:bg-amber-400 text-zinc-950 font-display font-bold text-xs flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <Save className="w-3.5 h-3.5" />
+                        <span>Save Here</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={!slot.exists}
+                        onClick={() => onLoadGame(slot.slotId)}
+                        className={`px-3.5 py-1.5 rounded font-display font-bold text-xs flex items-center gap-1.5 ${
+                          slot.exists
+                            ? 'bg-amber-500 hover:bg-amber-400 text-zinc-950 cursor-pointer'
+                            : 'bg-zinc-800 text-zinc-500 cursor-not-allowed'
+                        }`}
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Load</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="mt-6 flex justify-between items-center pt-4 border-t border-zinc-800">
+            <span className="text-xs text-zinc-400">
+              Quicksave / Quickload available via <kbd className="px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 font-mono">F5</kbd> &amp; <kbd className="px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-300 font-mono">F9</kbd>
+            </span>
+            <button
+              type="button"
+              onClick={onResume}
+              className="px-5 py-2 rounded-lg border border-zinc-700 text-zinc-200 hover:text-white hover:border-zinc-500 text-xs font-semibold cursor-pointer"
+            >
+              Back to Game
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // SETTINGS MODAL
+  // =========================================================================
+  if (hud.phase === 'settings') {
+    return (
+      <div
+        className="fixed inset-0 z-30 flex items-center justify-center p-4"
+        style={{ backgroundColor: 'rgba(7, 9, 14, 0.84)' }}
+      >
+        <div
+          className="w-full max-w-lg flex flex-col rounded-xl border border-zinc-700/90 p-7 shadow-2xl"
+          style={{ backgroundColor: 'rgba(13, 16, 24, 0.98)' }}
+        >
+          <div className="flex items-center justify-between gap-4">
+            <div>
+              <h2 className="font-display text-2xl font-bold text-amber-400 flex items-center gap-2">
+                <Sliders className="w-6 h-6 text-amber-400" />
+                <span>Mission Settings</span>
+              </h2>
+              <p className="text-xs text-zinc-400 mt-0.5">
+                Customize audio levels, mouse sensitivity, and crosshair reticle.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onResume}
+              aria-label="Close Settings"
+              className="h-8 w-8 flex items-center justify-center rounded border border-zinc-700 text-zinc-400 hover:text-white cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="mt-6 space-y-5">
+            {/* Master Volume */}
+            <div>
+              <div className="flex items-center justify-between text-xs font-semibold text-zinc-200 mb-2">
+                <span>Master Volume</span>
+                <span className="font-mono-hud text-amber-400">
+                  {Math.round(hud.volume * 100)}%
+                </span>
+              </div>
+              <input
+                type="range"
+                min="0"
+                max="1"
+                step="0.05"
+                value={hud.volume}
+                onChange={(e) => onSetVolume(parseFloat(e.target.value))}
+                className="w-full accent-amber-500 cursor-pointer"
+              />
+            </div>
+
+            {/* Mouse Sensitivity */}
+            <div>
+              <div className="flex items-center justify-between text-xs font-semibold text-zinc-200 mb-2">
+                <span>Mouse Sensitivity</span>
+                <span className="font-mono-hud text-amber-400">
+                  {hud.mouseSensitivity.toFixed(2)}x
+                </span>
+              </div>
+              <input
+                type="range"
+                min="0.2"
+                max="3.0"
+                step="0.1"
+                value={hud.mouseSensitivity}
+                onChange={(e) => onSetMouseSensitivity(parseFloat(e.target.value))}
+                className="w-full accent-amber-500 cursor-pointer"
+              />
+            </div>
+
+            {/* Crosshair Style */}
+            <div>
+              <div className="text-xs font-semibold text-zinc-200 mb-2">Crosshair Reticle</div>
+              <div className="grid grid-cols-3 gap-2">
+                {(['classic', 'dot', 'cross'] as const).map((style) => (
+                  <button
+                    key={style}
+                    type="button"
+                    onClick={() => onSetCrosshairStyle(style)}
+                    className={`py-2 rounded-lg border text-xs font-display font-bold uppercase transition-colors cursor-pointer ${
+                      hud.crosshairStyle === style
+                        ? 'border-amber-400 bg-amber-500/10 text-amber-400'
+                        : 'border-zinc-800 bg-[#11141e] text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    {style}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Audio Pack */}
+            <div className="pt-3 border-t border-zinc-800 flex items-center justify-between">
+              <div>
+                <div className="text-sm font-bold text-zinc-100">Original Audio Pack</div>
+                <div className="text-xs text-zinc-400">
+                  {loadedCount > 0 ? `${loadedCount} custom files loaded` : 'Using built-in synth'}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAudioPack(true)}
+                className="px-4 py-2 rounded-lg border border-zinc-700 text-xs font-semibold text-zinc-200 hover:text-white hover:border-amber-400 cursor-pointer flex items-center gap-2"
+              >
+                <Upload className="w-3.5 h-3.5 text-amber-400" />
+                <span>Configure Audio Pack</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="mt-7 flex justify-end">
+            <button
+              type="button"
+              onClick={onResume}
+              className="px-6 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 font-display font-bold text-sm cursor-pointer"
+            >
+              Apply &amp; Return
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // TITLE SCREEN / MAIN MENU OVERLAY
   // =========================================================================
   if (hud.phase === 'title') {
     const diffList: Difficulty[] = ['pieceOfCake', 'letsRock', 'comeGetSome'];
+    const maxUnlocked = hud.unlockedMaxSector;
 
     return (
       <>
@@ -222,19 +488,44 @@ export const GameModals: React.FC<GameModalsProps> = ({
               <span aria-hidden="true">·</span>
               <span>L.A. Meltdown</span>
               <span aria-hidden="true">·</span>
-              <span>Hollywood Rooftops</span>
+              <span>Hollywood Rooftops &amp; Metro</span>
             </div>
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => setShowAudioPack(true)}
+                onClick={onOpenSaveLoad}
                 className="h-9 px-3.5 flex items-center gap-2 rounded-lg border border-zinc-700/80 text-xs font-semibold text-zinc-200 hover:border-amber-400/70 hover:text-amber-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 style={{ backgroundColor: 'rgba(11, 14, 20, 0.84)' }}
               >
-                <Upload className="w-3.5 h-3.5 text-amber-400" />
-                <span>
-                  {loadedCount > 0 ? `Audio Pack (${loadedCount})` : 'Load Audio Files'}
-                </span>
+                <Save className="w-3.5 h-3.5 text-amber-400" />
+                <span>Save / Load</span>
+              </button>
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                className="h-9 px-3.5 flex items-center gap-2 rounded-lg border border-zinc-700/80 text-xs font-semibold text-zinc-200 hover:border-amber-400/70 hover:text-amber-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                style={{ backgroundColor: 'rgba(11, 14, 20, 0.84)' }}
+              >
+                <Settings className="w-3.5 h-3.5 text-amber-400" />
+                <span>Settings</span>
+              </button>
+              <button
+                type="button"
+                onClick={onToggleThemeSong}
+                title="Play or stop Heavy Caliber theme song"
+                className={`h-9 px-3.5 flex items-center gap-2 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  hud.themeSongPlaying
+                    ? 'border-red-500/80 text-red-300 hover:border-red-400'
+                    : 'border-zinc-700/80 text-zinc-200 hover:border-amber-400/70 hover:text-amber-300'
+                }`}
+                style={{ backgroundColor: 'rgba(11, 14, 20, 0.84)' }}
+              >
+                {hud.themeSongPlaying ? (
+                  <Square className="w-3 h-3 fill-current text-red-400" />
+                ) : (
+                  <Play className="w-3 h-3 fill-current text-amber-400" />
+                )}
+                <span>{hud.themeSongPlaying ? 'Stop Theme' : 'Play Theme'}</span>
               </button>
               <button
                 type="button"
@@ -252,7 +543,6 @@ export const GameModals: React.FC<GameModalsProps> = ({
             </div>
           </div>
 
-          {/* Hero Title Lockup & Mission Launch Controls */}
           <div className="max-w-xl my-auto">
             <svg
               viewBox="0 0 540 148"
@@ -340,24 +630,28 @@ export const GameModals: React.FC<GameModalsProps> = ({
                 : 'Drop onto the neon-lit rooftops of downtown Los Angeles, uncover hidden vents, cracked walls, and secret backstage stashes to claim the Pipe Bombs, Freezethrower, and Dual Devastator, and purge monstrous Pig Cops, horned Assault Troopers, and Octabrains.'}
             </p>
 
-            {/* Level / Sector Selector */}
+            {/* Level / Sector Selector with Unlocked Check */}
             <div className="mt-5">
               <div className="text-xs font-medium text-zinc-400 mb-2">Mission Sector</div>
               <div className="inline-flex flex-wrap items-center gap-1 p-1 rounded-lg border border-zinc-800 bg-[#10131c]">
                 {SECTORS.map((sec, idx) => {
                   const selected = hud.sectorIndex === sec.index;
+                  const unlocked = idx <= maxUnlocked;
                   return (
                     <button
                       key={sec.index}
                       type="button"
+                      disabled={!unlocked}
                       onClick={() => onSelectSector(idx)}
-                      className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                        selected
-                          ? 'bg-amber-500 text-zinc-950'
-                          : 'text-zinc-400 hover:text-zinc-100'
+                      className={`px-3.5 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                        !unlocked
+                          ? 'opacity-40 cursor-not-allowed text-zinc-600'
+                          : selected
+                            ? 'bg-amber-500 text-zinc-950 cursor-pointer'
+                            : 'text-zinc-300 hover:text-zinc-100 cursor-pointer'
                       }`}
                     >
-                      E1L{sec.index} · {sec.title}
+                      E1L{sec.index} · {sec.title} {!unlocked && '🔒'}
                     </button>
                   );
                 })}
@@ -389,8 +683,8 @@ export const GameModals: React.FC<GameModalsProps> = ({
               </div>
             </div>
 
-            {/* Primary Start CTA */}
-            <div className="mt-6 flex items-center gap-4">
+            {/* Primary Start & Continue CTAs */}
+            <div className="mt-6 flex items-center gap-3">
               <button
                 type="button"
                 onClick={() => onStartMission(Math.max(0, hud.sectorIndex - 1))}
@@ -398,13 +692,16 @@ export const GameModals: React.FC<GameModalsProps> = ({
               >
                 Start Level {hud.sectorIndex}
               </button>
-              <span className="text-xs text-zinc-400">
-                Press Enter or Space to play
-              </span>
+              <button
+                type="button"
+                onClick={onOpenSaveLoad}
+                className="px-5 py-3.5 rounded-lg border border-zinc-700 text-zinc-200 hover:text-white hover:border-amber-400 text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Continue / Load
+              </button>
             </div>
           </div>
 
-          {/* Single Flat Control-Hint Line */}
           <div className="text-xs text-zinc-400 flex flex-wrap items-center gap-x-2.5 gap-y-1">
             <span>WASD Move</span>
             <span aria-hidden="true">·</span>
@@ -414,17 +711,19 @@ export const GameModals: React.FC<GameModalsProps> = ({
             <span aria-hidden="true">·</span>
             <span>1–7 Weapons</span>
             <span aria-hidden="true">·</span>
-            <span>R Extra Pipe Bomb</span>
+            <span>R Pipe Bomb</span>
             <span aria-hidden="true">·</span>
             <span>Space Jump &amp; Jetpack</span>
             <span aria-hidden="true">·</span>
             <span>Ctrl / C Crouch</span>
             <span aria-hidden="true">·</span>
-            <span>X Crosshair</span>
-            <span aria-hidden="true">·</span>
             <span>Tab Automap</span>
             <span aria-hidden="true">·</span>
-            <span>E Interact / Push Secrets</span>
+            <span>E Interact</span>
+            <span aria-hidden="true">·</span>
+            <span>F5 Quicksave</span>
+            <span aria-hidden="true">·</span>
+            <span>F9 Quickload</span>
             <span aria-hidden="true">·</span>
             <span>Esc Pause</span>
           </div>
@@ -465,20 +764,38 @@ export const GameModals: React.FC<GameModalsProps> = ({
     <>
       <div
         className="fixed inset-0 z-20 flex items-center justify-center p-6"
-        style={{ backgroundColor: 'rgba(7, 9, 14, 0.78)' }}
+        style={{ backgroundColor: 'rgba(7, 9, 14, 0.82)' }}
       >
         <div
-          className="w-full max-w-md rounded-xl border border-zinc-700/80 p-7"
+          className="w-full max-w-md rounded-xl border border-zinc-700/80 p-7 shadow-2xl"
           style={{ backgroundColor: 'rgba(13, 16, 24, 0.96)' }}
         >
-          <div className="text-xs font-medium text-amber-400 mb-1">
-            {subtext}
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <div className="text-xs font-medium text-amber-400 mb-1">{subtext}</div>
+              <h2 className="font-display text-3xl font-bold text-zinc-100 tracking-tight">
+                {heading}
+              </h2>
+            </div>
+            <button
+              type="button"
+              onClick={onToggleThemeSong}
+              title="Play or stop Heavy Caliber theme song"
+              className={`h-8 px-3 flex items-center gap-1.5 rounded-lg border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                hud.themeSongPlaying
+                  ? 'border-red-500/80 text-red-300 hover:border-red-400'
+                  : 'border-zinc-700 text-zinc-200 hover:border-amber-400/70 hover:text-amber-300'
+              }`}
+            >
+              {hud.themeSongPlaying ? (
+                <Square className="w-3 h-3 fill-current text-red-400" />
+              ) : (
+                <Play className="w-3 h-3 fill-current text-amber-400" />
+              )}
+              <span>{hud.themeSongPlaying ? 'Stop Theme' : 'Play Theme'}</span>
+            </button>
           </div>
-          <h2 className="font-display text-3xl font-bold text-zinc-100 tracking-tight">
-            {heading}
-          </h2>
 
-          {/* Mission Stats Grid */}
           <div className="mt-6 grid grid-cols-2 gap-x-6 gap-y-4 border-y border-zinc-800 py-5">
             <div>
               <div className="text-xs text-zinc-400">Hostiles Eliminated</div>
@@ -530,16 +847,31 @@ export const GameModals: React.FC<GameModalsProps> = ({
             </div>
           </div>
 
-          {/* Action Buttons */}
           <div className="mt-6 flex flex-wrap items-center gap-3">
             {isPause && (
-              <button
-                type="button"
-                onClick={onResume}
-                className="px-5 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 font-display font-bold text-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                Resume Mission
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={onResume}
+                  className="px-5 py-2.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 font-display font-bold text-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Resume Mission
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenSaveLoad}
+                  className="px-4 py-2.5 rounded-lg border border-zinc-700 text-zinc-200 hover:border-amber-400/70 hover:text-amber-300 text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Save / Load
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenSettings}
+                  className="px-4 py-2.5 rounded-lg border border-zinc-700 text-zinc-200 hover:border-amber-400/70 hover:text-amber-300 text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Settings
+                </button>
+              </>
             )}
             {isClear && (
               <button
@@ -557,19 +889,10 @@ export const GameModals: React.FC<GameModalsProps> = ({
                 className={`px-5 py-2.5 rounded-lg font-display font-bold text-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   isGameOver || isVictory
                     ? 'bg-amber-500 hover:bg-amber-400 text-zinc-950'
-                    : 'border border-zinc-700 text-zinc-200 hover:border-zinc-500 hover:text-white'
+                    : 'border border-zinc-700 text-zinc-300 hover:border-zinc-500 hover:text-white'
                 }`}
               >
                 {isVictory ? 'Play Again' : 'Restart Mission'}
-              </button>
-            )}
-            {isPause && (
-              <button
-                type="button"
-                onClick={() => setShowAudioPack(true)}
-                className="px-4 py-2.5 rounded-lg border border-zinc-700 text-zinc-200 hover:border-amber-400/70 hover:text-amber-300 text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                Audio Pack
               </button>
             )}
             <button

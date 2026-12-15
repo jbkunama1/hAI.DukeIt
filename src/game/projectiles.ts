@@ -8,7 +8,10 @@ export type ProjectileKind =
   | 'bio_spike'
   | 'rpg'
   | 'freezer'
-  | 'devastator';
+  | 'devastator'
+  | 'shrinker'
+  | 'enemy_grenade'
+  | 'boss_plasma';
 
 export interface ProjectileEntity {
   mesh: THREE.Object3D;
@@ -19,6 +22,7 @@ export interface ProjectileEntity {
   vy: number;
   vz: number;
   fromPlayer: boolean;
+  ownerEnemyId?: number;
   kind: ProjectileKind;
   bouncesLeft: number;
   gravity: number;
@@ -27,6 +31,7 @@ export interface ProjectileEntity {
   age: number;
   damage: number;
   life: number;
+  fuseTimer?: number;
 }
 
 export interface PipeBombEntity {
@@ -40,6 +45,22 @@ export interface PipeBombEntity {
   vz: number;
   grounded: boolean;
   life: number;
+}
+
+export interface TripbombEntity {
+  mesh: THREE.Group;
+  beamMesh: THREE.Mesh;
+  x: number;
+  y: number;
+  z: number;
+  normalX: number;
+  normalZ: number;
+  targetX: number;
+  targetY: number;
+  targetZ: number;
+  beamLength: number;
+  armTimer: number;
+  armed: boolean;
 }
 
 export interface SharedProjectileAssets {
@@ -64,14 +85,25 @@ export interface SharedProjectileAssets {
   psiCoreMat: THREE.MeshBasicMaterial;
   spikeGeo: THREE.ConeGeometry;
   spikeMat: THREE.MeshBasicMaterial;
+  grenadeGeo: THREE.DodecahedronGeometry;
+  grenadeMat: THREE.MeshStandardMaterial;
+  grenadeCapMat: THREE.MeshBasicMaterial;
+  bossPlasmaCoreGeo: THREE.SphereGeometry;
+  bossPlasmaOuterGeo: THREE.IcosahedronGeometry;
+  bossPlasmaCoreMat: THREE.MeshBasicMaterial;
+  bossPlasmaOuterMat: THREE.MeshBasicMaterial;
 
-  // Player projectile & pipe bomb assets
+  // Player projectile, pipe bomb & tripbomb assets
   rpgGeo: THREE.CylinderGeometry;
   rpgMat: THREE.MeshStandardMaterial;
   freezerGeo: THREE.OctahedronGeometry;
   freezerMat: THREE.MeshBasicMaterial;
   devastatorGeo: THREE.CylinderGeometry;
   devastatorMat: THREE.MeshStandardMaterial;
+  shrinkerRingGeo: THREE.TorusGeometry;
+  shrinkerCoreGeo: THREE.SphereGeometry;
+  shrinkerRingMat: THREE.MeshBasicMaterial;
+  shrinkerCoreMat: THREE.MeshBasicMaterial;
   pipeBodyGeo: THREE.CylinderGeometry;
   pipeBodyMat: THREE.MeshStandardMaterial;
   pipeCapGeo: THREE.CylinderGeometry;
@@ -79,6 +111,12 @@ export interface SharedProjectileAssets {
   pipeLedGeo: THREE.SphereGeometry;
   pipeLedOnMat: THREE.MeshBasicMaterial;
   pipeLedOffMat: THREE.MeshBasicMaterial;
+  tripbombBoxGeo: THREE.BoxGeometry;
+  tripbombBoxMat: THREE.MeshStandardMaterial;
+  tripbombEmitterGeo: THREE.CylinderGeometry;
+  tripbombEmitterMat: THREE.MeshStandardMaterial;
+  tripbombBeamGeo: THREE.CylinderGeometry;
+  tripbombBeamMat: THREE.MeshBasicMaterial;
 
   sharedGeos: Set<THREE.BufferGeometry>;
   sharedMats: Set<THREE.Material>;
@@ -135,6 +173,11 @@ export function createSharedProjectileAssets(): SharedProjectileAssets {
     roughness: 0.25,
   });
 
+  const shrinkerRingGeo = new THREE.TorusGeometry(0.22, 0.042, 8, 16);
+  const shrinkerCoreGeo = new THREE.SphereGeometry(0.12, 10, 10);
+  const shrinkerRingMat = new THREE.MeshBasicMaterial({ color: 0x10b981, transparent: true, opacity: 0.88 });
+  const shrinkerCoreMat = new THREE.MeshBasicMaterial({ color: 0xa7f3d0 });
+
   const pipeBodyGeo = new THREE.CylinderGeometry(0.11, 0.11, 0.42, 10);
   const pipeBodyMat = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.35, metalness: 0.85 });
   const pipeCapGeo = new THREE.CylinderGeometry(0.13, 0.13, 0.08, 10);
@@ -142,6 +185,34 @@ export function createSharedProjectileAssets(): SharedProjectileAssets {
   const pipeLedGeo = new THREE.SphereGeometry(0.055, 8, 8);
   const pipeLedOnMat = new THREE.MeshBasicMaterial({ color: 0xff2233 });
   const pipeLedOffMat = new THREE.MeshBasicMaterial({ color: 0x450a0a });
+
+  const tripbombBoxGeo = new THREE.BoxGeometry(0.32, 0.22, 0.14);
+  const tripbombBoxMat = new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.34, metalness: 0.55 });
+  const tripbombEmitterGeo = new THREE.CylinderGeometry(0.045, 0.055, 0.08, 10);
+  const tripbombEmitterMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.35, metalness: 0.85 });
+  const tripbombBeamGeo = new THREE.CylinderGeometry(0.016, 0.016, 1.0, 6);
+  const tripbombBeamMat = new THREE.MeshBasicMaterial({
+    color: 0xff1e38,
+    transparent: true,
+    opacity: 0.78,
+  });
+
+  const grenadeGeo = new THREE.DodecahedronGeometry(0.14, 0);
+  const grenadeMat = new THREE.MeshStandardMaterial({
+    color: 0x3f3f46,
+    roughness: 0.38,
+    metalness: 0.85,
+  });
+  const grenadeCapMat = new THREE.MeshBasicMaterial({ color: 0xef4444 });
+
+  const bossPlasmaCoreGeo = new THREE.SphereGeometry(0.32, 10, 10);
+  const bossPlasmaOuterGeo = new THREE.IcosahedronGeometry(0.48, 1);
+  const bossPlasmaCoreMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  const bossPlasmaOuterMat = new THREE.MeshBasicMaterial({
+    color: 0xef4444,
+    transparent: true,
+    opacity: 0.85,
+  });
 
   const sharedGeos = new Set<THREE.BufferGeometry>([
     buckshotCoreGeo,
@@ -154,12 +225,20 @@ export function createSharedProjectileAssets(): SharedProjectileAssets {
     psiInnerGeo,
     psiCoreGeo,
     spikeGeo,
+    grenadeGeo,
+    bossPlasmaCoreGeo,
+    bossPlasmaOuterGeo,
     rpgGeo,
     freezerGeo,
     devastatorGeo,
+    shrinkerRingGeo,
+    shrinkerCoreGeo,
     pipeBodyGeo,
     pipeCapGeo,
     pipeLedGeo,
+    tripbombBoxGeo,
+    tripbombEmitterGeo,
+    tripbombBeamGeo,
   ]);
 
   const sharedMats = new Set<THREE.Material>([
@@ -173,13 +252,22 @@ export function createSharedProjectileAssets(): SharedProjectileAssets {
     psiInnerMat,
     psiCoreMat,
     spikeMat,
+    grenadeMat,
+    grenadeCapMat,
+    bossPlasmaCoreMat,
+    bossPlasmaOuterMat,
     rpgMat,
     freezerMat,
     devastatorMat,
+    shrinkerRingMat,
+    shrinkerCoreMat,
     pipeBodyMat,
     pipeCapMat,
     pipeLedOnMat,
     pipeLedOffMat,
+    tripbombBoxMat,
+    tripbombEmitterMat,
+    tripbombBeamMat,
   ]);
 
   return {
@@ -203,12 +291,23 @@ export function createSharedProjectileAssets(): SharedProjectileAssets {
     psiCoreMat,
     spikeGeo,
     spikeMat,
+    grenadeGeo,
+    grenadeMat,
+    grenadeCapMat,
+    bossPlasmaCoreGeo,
+    bossPlasmaOuterGeo,
+    bossPlasmaCoreMat,
+    bossPlasmaOuterMat,
     rpgGeo,
     rpgMat,
     freezerGeo,
     freezerMat,
     devastatorGeo,
     devastatorMat,
+    shrinkerRingGeo,
+    shrinkerCoreGeo,
+    shrinkerRingMat,
+    shrinkerCoreMat,
     pipeBodyGeo,
     pipeBodyMat,
     pipeCapGeo,
@@ -216,6 +315,12 @@ export function createSharedProjectileAssets(): SharedProjectileAssets {
     pipeLedGeo,
     pipeLedOnMat,
     pipeLedOffMat,
+    tripbombBoxGeo,
+    tripbombBoxMat,
+    tripbombEmitterGeo,
+    tripbombEmitterMat,
+    tripbombBeamGeo,
+    tripbombBeamMat,
     sharedGeos,
     sharedMats,
   };

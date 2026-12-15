@@ -18,7 +18,15 @@ export type QuipCategory =
   | 'big_kill'
   | 'kick'
   | 'jetpack'
-  | 'duck_vent';
+  | 'duck_vent'
+  | 'shrink'
+  | 'squish'
+  | 'item_use'
+  | 'item_empty'
+  | 'boss_kill'
+  | 'drowning'
+  | 'save'
+  | 'load';
 
 // Original hero quotes preserved verbatim from engine.ts & interactables.ts
 export const KILL_QUIPS: readonly string[] = [
@@ -216,6 +224,70 @@ export const QUIP_BANK: Record<QuipCategory, readonly string[]> = {
     'First class, no legroom.',
     'Airborne and heavily armed.',
     "Gravity's just a suggestion.",
+  ],
+  shrink: [
+    'Honey, I shrunk the alien.',
+    'Micro-wave delivery.',
+    'Small fry, big problem.',
+    'Down to size, scum.',
+    'Compact and disposable.',
+    'Short attention span, short life.',
+  ],
+  squish: [
+    'Stepped on a bug.',
+    'Size 12 extermination.',
+    'Pest control complete.',
+    'Squashed like a roach.',
+    'That left a grease spot.',
+    'Wiped off my boot.',
+  ],
+  item_use: [
+    'Right tool for the job.',
+    'Tactical advantage secured.',
+    'Always pack the good gear.',
+    'Field equipment online.',
+    'Now you see me, now you bleed.',
+    'High-tech, low mercy.',
+  ],
+  item_empty: [
+    'Running on empty, pal.',
+    'Nothing left in the tank.',
+    'Gear is bone dry.',
+    'Time to scavenge some supplies.',
+    'Out of juice, not out of grit.',
+    'Empty pocket, loaded shotgun.',
+  ],
+  boss_kill: [
+    'Rest in pieces, big boy.',
+    'The bigger they are, the harder they blow.',
+    'Reactor cleared, alien filth evicted.',
+    'Hail to the king, ugly! Nobody invades my city.',
+    'You had the firepower, I had the attitude.',
+    'Overtime cancelled, monster. Class dismissed.',
+    "Looks like meat's back on the menu, boys.",
+    'Nuked from orbit, just the way I like it.',
+  ],
+  drowning: [
+    'Need air... fast!',
+    'Not going down like a tourist!',
+    'Where is that scuba gear?!',
+    'Swimming with concrete boots sucks.',
+    'Lungs burning... surface now!',
+    'Too deep, even for a hero!',
+  ],
+  save: [
+    'Game saved. Smart move.',
+    'Locked in. Good luck erasing this.',
+    'Progress secured. Let them come.',
+    'Checkpoint locked.',
+    'Saved. History is safe with me.',
+  ],
+  load: [
+    'Back from the dead.',
+    'Let us try that again.',
+    'Rewinding time, baby.',
+    'Reloading reality.',
+    'Mission state restored.',
   ],
 };
 

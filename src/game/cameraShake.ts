@@ -112,7 +112,13 @@ export class CameraShakeSystem {
         this.impulsePitchVel += 0.12;
         this.impulseBack = Math.min(0.07, this.impulseBack + 0.025);
         break;
+      case 'shrinker':
+        this.trauma = Math.min(0.34, this.trauma + 0.15);
+        this.impulsePitchVel += 0.14;
+        this.impulseBack = Math.min(0.06, this.impulseBack + 0.02);
+        break;
       case 'pipebomb':
+      case 'tripbomb':
         this.trauma = Math.min(0.32, this.trauma + 0.14);
         this.impulsePitchVel -= 0.14;
         break;

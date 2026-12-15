@@ -30,6 +30,8 @@ interface NeonFlickerChannel {
   baseLightIntensity: number;
   /** Fired once when a broken ballast snaps back on with an electrical arc */
   justArced: boolean;
+  /** Allows light switches or broken streetlamps to switch off a lightmap channel */
+  enabled: boolean;
 }
 
 export interface BrokenSignSpec {
@@ -172,6 +174,9 @@ export class DynamicNeonLightMapSystem {
   private channels: NeonFlickerChannel[] = [];
   private updateAccum = 0;
   private clock = 0;
+  private cinemaLightScale = 1;
+  private streetAmbientScale = 1;
+  private brickAmbientScale = 1;
 
   // Scratch color for zero-GC updates
   private readonly tmpColor = new THREE.Color();
@@ -249,6 +254,7 @@ export class DynamicNeonLightMapSystem {
       pointLight: params.pointLight,
       baseLightIntensity: params.pointLight ? params.pointLight.intensity : 0,
       justArced: false,
+      enabled: true,
     });
   }
 
@@ -342,7 +348,66 @@ export class DynamicNeonLightMapSystem {
       baseSpillOpacity: 0.42,
       baseLightIntensity: 0,
       justArced: false,
+      enabled: true,
     });
+  }
+
+  public setChannelEnabled(id: string, enabled: boolean): void {
+    for (let i = 0; i < this.channels.length; i++) {
+      const ch = this.channels[i];
+      if (ch.id === id) {
+        ch.enabled = enabled;
+        if (!enabled) {
+          ch.intensity = 0;
+        } else {
+          ch.intensity = 1;
+          ch.mode = 'steady';
+        }
+      }
+    }
+  }
+
+  public setCinemaLightScale(scale: number): void {
+    this.cinemaLightScale = THREE.MathUtils.clamp(scale, 0.05, 1.25);
+  }
+
+  public setStreetAmbientScale(scale: number): void {
+    this.streetAmbientScale = THREE.MathUtils.clamp(scale, 0.2, 1.25);
+  }
+
+  public setBrickAmbientScale(scale: number): void {
+    this.brickAmbientScale = THREE.MathUtils.clamp(scale, 0.15, 1.25);
+  }
+
+  public forceRedraw(): void {
+    this.syncChannelVisuals();
+    this.redrawLightMaps();
+  }
+
+  private syncChannelVisuals(): void {
+    for (let i = 0; i < this.channels.length; i++) {
+      const ch = this.channels[i];
+      const eff = ch.enabled ? ch.intensity : 0;
+      if (ch.signMat) {
+        ch.signMat.emissiveIntensity = ch.baseEmissiveIntensity * eff;
+      }
+      if (ch.tubeMat && ch.baseTubeColor) {
+        this.tmpColor
+          .copy(ch.baseTubeColor)
+          .multiplyScalar(ch.enabled ? Math.min(1.3, 0.12 + eff * 0.88) : 0.05);
+        ch.tubeMat.color.copy(this.tmpColor);
+      }
+      if (ch.wallSpillMat) {
+        ch.wallSpillMat.opacity = ch.enabled
+          ? Math.min(0.68, ch.baseSpillOpacity * eff)
+          : 0;
+      }
+      if (ch.pointLight) {
+        ch.pointLight.intensity = ch.enabled
+          ? ch.baseLightIntensity * (0.28 + eff * 0.72)
+          : 0;
+      }
+    }
   }
 
   /**
@@ -355,6 +420,10 @@ export class DynamicNeonLightMapSystem {
 
     for (const ch of this.channels) {
       ch.justArced = false;
+      if (!ch.enabled) {
+        ch.intensity = 0;
+        continue;
+      }
       ch.timer -= dt;
 
       if (ch.timer <= 0) {
@@ -405,26 +474,13 @@ export class DynamicNeonLightMapSystem {
         ch.intensity = 1.38;
       }
 
-      // Sync physical sign emissive intensity, neon glass tube, wall spill, and point light
-      if (ch.signMat) {
-        ch.signMat.emissiveIntensity = ch.baseEmissiveIntensity * ch.intensity;
-      }
-      if (ch.tubeMat && ch.baseTubeColor) {
-        this.tmpColor.copy(ch.baseTubeColor).multiplyScalar(Math.min(1.3, 0.12 + ch.intensity * 0.88));
-        ch.tubeMat.color.copy(this.tmpColor);
-      }
-      if (ch.wallSpillMat) {
-        ch.wallSpillMat.opacity = Math.min(0.68, ch.baseSpillOpacity * ch.intensity);
-      }
-      if (ch.pointLight) {
-        ch.pointLight.intensity = ch.baseLightIntensity * (0.28 + ch.intensity * 0.72);
-      }
-
       if (ch.justArced && onSpark && ch.signMeshPos && Math.random() < 0.45) {
         const hex = (ch.r << 16) | (ch.g << 8) | ch.b;
         onSpark(ch.signMeshPos, hex);
       }
     }
+
+    this.syncChannelVisuals();
 
     // Repaint dynamic CanvasTexture light maps at ~22 Hz (silky + ultra-low GPU upload cost)
     this.updateAccum += dt;
@@ -435,6 +491,7 @@ export class DynamicNeonLightMapSystem {
   }
 
   public forceInitialRender(): void {
+    this.syncChannelVisuals();
     this.redrawLightMaps();
   }
 
@@ -443,12 +500,15 @@ export class DynamicNeonLightMapSystem {
     const sCtx = this.streetCtx;
     sCtx.globalCompositeOperation = 'source-over';
     // Subtle dark nighttime city ambient floor so unlit asphalt stays moody
-    sCtx.fillStyle = '#242530';
+    const sr = Math.round(36 * this.streetAmbientScale);
+    const sg = Math.round(37 * this.streetAmbientScale);
+    const sb = Math.round(48 * this.streetAmbientScale);
+    sCtx.fillStyle = `rgb(${sr}, ${sg}, ${sb})`;
     sCtx.fillRect(0, 0, STREET_LM_RES, STREET_LM_RES);
 
     sCtx.globalCompositeOperation = 'lighter';
     for (const ch of this.channels) {
-      if (ch.intensity <= 0.03) continue;
+      if (!ch.enabled || ch.intensity <= 0.03) continue;
       const u = (ch.worldX + STREET_HALF) / STREET_SIZE;
       const v = (ch.worldZ + STREET_HALF) / STREET_SIZE;
       const cx = u * STREET_LM_RES;
@@ -470,40 +530,48 @@ export class DynamicNeonLightMapSystem {
     // 2. Cinema Façade Dynamic Neon Light Map (warm marquee amber + flickering pink bleed)
     const cCtx = this.cinemaCtx;
     cCtx.globalCompositeOperation = 'source-over';
-    cCtx.fillStyle = '#383440';
+    const cr = Math.round(56 * this.cinemaLightScale);
+    const cg = Math.round(52 * this.cinemaLightScale);
+    const cb = Math.round(64 * this.cinemaLightScale);
+    cCtx.fillStyle = `rgb(${cr}, ${cg}, ${cb})`;
     cCtx.fillRect(0, 0, WALL_LM_RES, WALL_LM_RES);
 
     const marqueeCh = this.channels[0];
-    const mInt = marqueeCh ? marqueeCh.intensity : 1;
-    cCtx.globalCompositeOperation = 'lighter';
-    const cGrad1 = cCtx.createRadialGradient(
-      WALL_LM_RES * 0.5,
-      WALL_LM_RES * 0.36,
-      4,
-      WALL_LM_RES * 0.5,
-      WALL_LM_RES * 0.36,
-      WALL_LM_RES * 0.68,
-    );
-    cGrad1.addColorStop(0, `rgba(255, 80, 130, ${Math.min(0.85, mInt * 0.42)})`);
-    cGrad1.addColorStop(0.55, `rgba(255, 168, 70, ${Math.min(0.65, mInt * 0.24)})`);
-    cGrad1.addColorStop(1, 'rgba(0, 0, 0, 0)');
-    cCtx.fillStyle = cGrad1;
-    cCtx.fillRect(0, 0, WALL_LM_RES, WALL_LM_RES);
+    const mInt = marqueeCh && marqueeCh.enabled ? marqueeCh.intensity * this.cinemaLightScale : 0;
+    if (mInt > 0.02) {
+      cCtx.globalCompositeOperation = 'lighter';
+      const cGrad1 = cCtx.createRadialGradient(
+        WALL_LM_RES * 0.5,
+        WALL_LM_RES * 0.36,
+        4,
+        WALL_LM_RES * 0.5,
+        WALL_LM_RES * 0.36,
+        WALL_LM_RES * 0.68,
+      );
+      cGrad1.addColorStop(0, `rgba(255, 80, 130, ${Math.min(0.85, mInt * 0.42)})`);
+      cGrad1.addColorStop(0.55, `rgba(255, 168, 70, ${Math.min(0.65, mInt * 0.24)})`);
+      cGrad1.addColorStop(1, 'rgba(0, 0, 0, 0)');
+      cCtx.fillStyle = cGrad1;
+      cCtx.fillRect(0, 0, WALL_LM_RES, WALL_LM_RES);
+    }
     this.cinemaLightMap.needsUpdate = true;
 
     // 3. City Brick Walls Dynamic Neon Wash Light Map (blends active broken street signs)
     const bCtx = this.brickCtx;
     bCtx.globalCompositeOperation = 'source-over';
-    bCtx.fillStyle = '#2d2a34';
+    const br = Math.round(45 * this.brickAmbientScale);
+    const bg = Math.round(42 * this.brickAmbientScale);
+    const bb = Math.round(52 * this.brickAmbientScale);
+    bCtx.fillStyle = `rgb(${br}, ${bg}, ${bb})`;
     bCtx.fillRect(0, 0, WALL_LM_RES, WALL_LM_RES);
 
     bCtx.globalCompositeOperation = 'lighter';
     const wallChannels = this.channels.slice(1, 5);
     wallChannels.forEach((ch, idx) => {
-      if (ch.intensity <= 0.05) return;
+      if (!ch.enabled || ch.intensity <= 0.05) return;
       const wx = idx % 2 === 0 ? WALL_LM_RES * 0.28 : WALL_LM_RES * 0.72;
       const wy = idx < 2 ? WALL_LM_RES * 0.32 : WALL_LM_RES * 0.68;
-      const a = Math.min(0.75, ch.intensity * 0.34);
+      const a = Math.min(0.75, ch.intensity * 0.34 * this.brickAmbientScale);
       const g = bCtx.createRadialGradient(wx, wy, 2, wx, wy, WALL_LM_RES * 0.58);
       g.addColorStop(0, `rgba(${ch.r}, ${ch.g}, ${ch.b}, ${a})`);
       g.addColorStop(0.6, `rgba(${ch.r}, ${ch.g}, ${ch.b}, ${a * 0.32})`);

@@ -12,7 +12,20 @@ import {
 } from './models';
 import { DynamicNeonLightMapSystem } from './dynamicLightmap';
 import { HazardSpawnDef } from './hazardZones';
-import { InteractivePropKind } from './quips';
+import {
+  createCameraTerminalProp,
+  createColaMachineProp,
+  createDestructibleProp,
+  createLightSwitchProp,
+  createMirrorProp,
+  createWaterSourceProp,
+  DestructiblePropEntity,
+  InteractivePropEntity,
+} from './interactables';
+import type { MovingPlatformEntity } from './platforms';
+import type { WaterZoneDef } from './waterZones';
+
+export type { DestructiblePropEntity, InteractivePropEntity, WaterZoneDef };
 
 export type SecretUnlockMode = 'push' | 'vent' | 'cracked';
 
@@ -36,19 +49,6 @@ export interface SecretPanelEntity {
   discovered: boolean;
 }
 
-export interface InteractivePropEntity {
-  id: string;
-  kind: InteractivePropKind;
-  pos: THREE.Vector3;
-  prompt: string;
-  usesLeft: number;
-  maxUses: number;
-  toggleState: boolean;
-  targetLight?: THREE.PointLight;
-  baseIntensity?: number;
-  indicatorMesh?: THREE.Mesh;
-}
-
 export interface LevelData {
   levelGroup: THREE.Group;
   colliders: AABBCollider[];
@@ -66,6 +66,9 @@ export interface LevelData {
   neonLightMaps: DynamicNeonLightMapSystem;
   secrets: SecretPanelEntity[];
   interactiveProps: InteractivePropEntity[];
+  destructibles: DestructiblePropEntity[];
+  platforms: MovingPlatformEntity[];
+  waterZones: WaterZoneDef[];
   barrelSpawns: Array<{ x: number; y: number; z: number }>;
   hazardSpawns: HazardSpawnDef[];
   pickupSpawns: Array<{ type: PickupType; x: number; y: number; z: number }>;
@@ -115,9 +118,8 @@ export function disposeLevelResources(
     textures.posterC,
     ...textures.bloodFloorDecals,
     ...textures.bloodWallDecals,
-    textures.enemySprites.trooper,
-    textures.enemySprites.pigcop,
-    textures.enemySprites.octabrain,
+    ...Object.values(textures.enemySprites),
+    textures.enemySpriteAtlas,
   ]);
   const disposedGeos = new Set<THREE.BufferGeometry>();
   const disposedMats = new Set<THREE.Material>();
@@ -157,6 +159,9 @@ export const SECTORS: SectorConfig[] = [
       { type: 'pigcop', x: 7, y: 0, z: -21 },
       { type: 'trooper', x: 0, y: 3.0, z: -24 },
       { type: 'pigcop', x: 18, y: 0, z: 6 },
+      { type: 'enforcer', x: 16.5, y: 0, z: -8 },
+      { type: 'sentry', x: -11, y: 0, z: -6 },
+      { type: 'commander', x: 0, y: 0, z: -19.5 },
     ],
   },
   {
@@ -165,16 +170,26 @@ export const SECTORS: SectorConfig[] = [
     subtitle: 'E1L2 · Toxic Subway & Bio-Foundry',
     spawns: [
       { type: 'trooper', x: -13.5, y: 0, z: 4.0 },
-      { type: 'trooper', x: -19.8, y: 0.45, z: -9.0 },
+      { type: 'trooper', x: -19.8, y: 0.45, z: -1.5 },
       { type: 'pigcop', x: -7.5, y: 0, z: -4.0 },
       { type: 'trooper', x: 2.0, y: 2.4, z: 6.0 },
       { type: 'pigcop', x: 12.2, y: 0, z: 2.5 },
       { type: 'octabrain', x: 2.0, y: 2.4, z: -5.0 },
       { type: 'pigcop', x: -6.5, y: 0, z: -18.5 },
       { type: 'trooper', x: 7.5, y: 0, z: -18.5 },
-      { type: 'octabrain', x: -3.5, y: 2.6, z: -25.2 },
+      { type: 'octabrain', x: -3.5, y: 2.6, z: -33.6 },
       { type: 'pigcop', x: 16.2, y: 0, z: -6.0 },
       { type: 'octabrain', x: 23.0, y: 0, z: -2.0 },
+      { type: 'enforcer', x: -8.0, y: 0, z: 6.5 },
+      { type: 'enforcer', x: 14.5, y: 0, z: 8.0 },
+      { type: 'enforcer', x: -3.5, y: 0, z: -24.0 },
+      { type: 'sentry', x: -14.0, y: 0, z: 0.0 },
+      { type: 'sentry', x: 8.0, y: 2.4, z: 6.0 },
+      { type: 'sentry', x: 16.5, y: 0, z: -10.5 },
+      { type: 'sentry', x: 5.5, y: 0, z: -22.5 },
+      { type: 'commander', x: 15.5, y: 0, z: 0.5 },
+      { type: 'commander', x: 2.0, y: 0, z: -10.5 },
+      { type: 'boss', x: 1.0, y: 0, z: -28.0 },
     ],
   },
 ];
@@ -187,6 +202,8 @@ export function buildHollywoodLevel(textures: ProceduralTextureSet): LevelData {
   const policeLights: THREE.PointLight[] = [];
   const secrets: SecretPanelEntity[] = [];
   const interactiveProps: InteractivePropEntity[] = [];
+  const destructibles: DestructiblePropEntity[] = [];
+  const platforms: MovingPlatformEntity[] = [];
   const neonLightMaps = new DynamicNeonLightMapSystem();
 
   const addBox = (
@@ -390,9 +407,97 @@ export function buildHollywoodLevel(textures: ProceduralTextureSet): LevelData {
   addBox(12, 3.2, 22, -20, 1.6, 1, concreteMat, true, true);
   floorZones.push({ minX: -26, maxX: -14, minZ: -10, maxZ: 12, y: 3.2 });
 
-  // Low rooftop parapet walls (west & south edges)
+  // Low rooftop parapet walls (west & south edges — split at x: -22..-18 for open Water Tank access!)
   addBox(0.8, 1.2, 22, -25.6, 3.8, 1, concreteMat, true);
-  addBox(12, 1.2, 0.8, -20, 3.8, 11.6, concreteMat, true);
+  addBox(4.0, 1.2, 0.8, -24.0, 3.8, 11.6, concreteMat, true);
+  addBox(4.0, 1.2, 0.8, -16.0, 3.8, 11.6, concreteMat, true);
+
+  // =========================================================================
+  // 2B. OPEN ROOFTOP WATER TOWER TANK (z: 12..23) + UNDERWATER SECRET #6
+  // =========================================================================
+  const waterZones: WaterZoneDef[] = [];
+  {
+    const waterWallMat = new THREE.MeshStandardMaterial({
+      color: 0x334155,
+      map: textures.concrete,
+      roughness: 0.78,
+      metalness: 0.18,
+    });
+    // Entry catwalk bridge from West Rooftop (y = 3.2) to Water Tank rim
+    addBox(4.0, 3.2, 1.4, -20.0, 1.6, 12.6, concreteMat, true);
+    floorZones.push({ minX: -22.2, maxX: -17.8, minZ: 11.8, maxZ: 13.4, y: 3.2 });
+
+    // Basin floor slab (top = 0.5)
+    addBox(8.6, 0.5, 6.4, -20.4, 0.25, 16.2, waterWallMat, true);
+    floorZones.push({ minX: -24.4, maxX: -16.4, minZ: 13.2, maxZ: 19.2, y: 0.5 });
+
+    // Submerged concrete exit steps at North entry (swim/walk out cleanly back to y=3.2)
+    addBox(2.8, 2.1, 0.55, -20.0, 1.55, 13.6, waterWallMat, true);
+    floorZones.push({ minX: -21.5, maxX: -18.5, minZ: 13.3, maxZ: 13.9, y: 2.6 });
+    addBox(2.8, 1.2, 0.55, -20.0, 1.1, 14.15, waterWallMat, true);
+    floorZones.push({ minX: -21.5, maxX: -18.5, minZ: 13.85, maxZ: 14.45, y: 1.7 });
+
+    // Perimeter tank containment walls (top at y = 3.6)
+    addBox(0.8, 3.6, 6.8, -24.8, 1.8, 16.2, waterWallMat, true);
+    addBox(0.8, 3.6, 6.8, -16.0, 1.8, 16.2, waterWallMat, true);
+    addBox(2.8, 3.6, 0.8, -23.4, 1.8, 13.0, waterWallMat, true);
+    addBox(1.8, 3.6, 0.8, -17.1, 1.8, 13.0, waterWallMat, true);
+
+    // South tank wall (z = 19.6) split around Underwater Secret #6 ('rooftop_cistern', x: -21.8..-19.0)
+    addBox(2.6, 3.6, 0.8, -23.5, 1.8, 19.6, waterWallMat, true);
+    addBox(3.0, 3.6, 0.8, -17.5, 1.8, 19.6, waterWallMat, true);
+    addBox(3.4, 0.7, 0.8, -20.4, 3.25, 19.6, waterWallMat, true);
+
+    registerSecret(
+      'rooftop_cistern',
+      'Submerged Tower Cistern',
+      'vent',
+      2.8,
+      2.4,
+      0.35,
+      -20.4,
+      1.7,
+      19.6,
+      ventSecretMat,
+      '[E] Pry Submerged Cistern Grate · or Kick [F] / Shoot',
+      { minX: -22.4, maxX: -18.4, minY: 0.3, maxY: 3.4, minZ: 19.9, maxZ: 22.8 },
+      24,
+    );
+
+    // Underwater Secret #6 flooded alcove behind South tank wall (z: 19.6..22.8)
+    addBox(4.2, 0.5, 3.4, -20.4, 0.25, 21.2, waterWallMat, true);
+    floorZones.push({ minX: -22.2, maxX: -18.6, minZ: 19.3, maxZ: 22.8, y: 0.5 });
+    addBox(0.6, 3.6, 3.4, -22.5, 1.8, 21.2, waterWallMat, true);
+    addBox(0.6, 3.6, 3.4, -18.3, 1.8, 21.2, waterWallMat, true);
+    addBox(4.6, 3.6, 0.6, -20.4, 1.8, 22.8, waterWallMat, true);
+    addBox(4.8, 0.4, 3.6, -20.4, 3.7, 21.2, darkMetalMat, false, false);
+    const cisLight = new THREE.PointLight(0x38bdf8, 8.5, 8, 1.5);
+    cisLight.position.set(-20.4, 2.7, 21.2);
+    levelGroup.add(cisLight);
+
+    // Overhead open truss struts framing the Rooftop Water Tank
+    [
+      [-24.8, 13.0],
+      [-16.0, 13.0],
+      [-24.8, 19.6],
+      [-16.0, 19.6],
+    ].forEach(([px, pz]) => {
+      addBox(0.28, 2.2, 0.28, px, 4.7, pz, darkMetalMat, false);
+    });
+    addBox(9.2, 0.24, 0.28, -20.4, 5.7, 19.6, darkMetalMat, false);
+
+    waterZones.push({
+      id: 'l1_water_tower',
+      label: 'WATER TANK',
+      minX: -24.4,
+      maxX: -16.4,
+      minZ: 13.2,
+      maxZ: 22.6,
+      floorY: 0.5,
+      surfaceY: 3.25,
+      colorHex: 0x0ea5e9,
+    });
+  }
 
   // North Rooftop HVAC Housing Wall (z = -9.6) split for SECRET #1 Breakable Vent Grate!
   addBox(2.6, 2.9, 0.8, -24.7, 4.65, -9.6, concreteMat, true);
@@ -445,6 +550,124 @@ export function buildHollywoodLevel(textures: ProceduralTextureSet): LevelData {
     yStart: 3.2,
     yEnd: 0,
   });
+
+  // Cargo Service Elevator connecting Street (y=0.06) <-> West Rooftop (y=3.2) at x=-12.5, z=-7.4
+  {
+    const liftX = -12.5;
+    const liftStartY = 0.06;
+    const liftEndY = 3.2;
+    const liftZ = -7.4;
+    const halfW = 1.35;
+    const halfD = 1.3;
+    const thick = 0.28;
+    const liftGroup = new THREE.Group();
+    liftGroup.position.set(liftX, liftStartY, liftZ);
+
+    const deckMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(halfW * 2, thick, halfD * 2),
+      steelMat,
+    );
+    deckMesh.position.set(0, -thick / 2, 0);
+    deckMesh.castShadow = true;
+    deckMesh.receiveShadow = true;
+    liftGroup.add(deckMesh);
+
+    const trimMat = new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.45, metalness: 0.3 });
+    const trimE = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.14, halfD * 2), trimMat);
+    trimE.position.set(halfW - 0.06, -0.05, 0);
+    const trimN = new THREE.Mesh(new THREE.BoxGeometry(halfW * 2, 0.14, 0.12), trimMat);
+    trimN.position.set(0, -0.05, -halfD + 0.06);
+    const trimS = trimN.clone();
+    trimS.position.z = halfD - 0.06;
+    liftGroup.add(trimE, trimN, trimS);
+
+    const ledMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+    const padLed = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.08, 0.22), ledMat);
+    padLed.position.set(halfW - 0.25, 0.04, -halfD + 0.25);
+    liftGroup.add(padLed);
+    levelGroup.add(liftGroup);
+
+    // Stationary guide rails & upper gantry beam
+    addBox(0.18, 4.6, 0.18, liftX + halfW - 0.08, 2.3, liftZ - halfD + 0.08, darkMetalMat, true);
+    addBox(0.18, 4.6, 0.18, liftX + halfW - 0.08, 2.3, liftZ + halfD - 0.08, darkMetalMat, true);
+    addBox(0.24, 0.24, halfD * 2 + 0.1, liftX + halfW - 0.08, 4.65, liftZ, darkMetalMat, false);
+
+    // Bottom & Top call switch posts
+    addBox(0.26, 1.1, 0.26, -10.8, 0.55, -8.85, darkMetalMat, false);
+    const botLed = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 0.08), ledMat);
+    botLed.position.set(-10.8, 0.95, -8.72);
+    levelGroup.add(botLed);
+
+    addBox(0.26, 1.1, 0.26, -14.25, 3.75, -8.85, darkMetalMat, false);
+    const topLed = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 0.08), ledMat);
+    topLed.position.set(-14.25, 4.15, -8.72);
+    levelGroup.add(topLed);
+
+    const deckCollider: AABBCollider = {
+      minX: liftX - halfW,
+      maxX: liftX + halfW,
+      minY: liftStartY - thick,
+      maxY: liftStartY,
+      minZ: liftZ - halfD,
+      maxZ: liftZ + halfD,
+      tag: 'platform:l1_rooftop_lift',
+    };
+    colliders.push(deckCollider);
+
+    const deckFloorZone: FloorZone = {
+      minX: liftX - halfW - 0.1,
+      maxX: liftX + halfW + 0.1,
+      minZ: liftZ - halfD - 0.1,
+      maxZ: liftZ + halfD + 0.1,
+      y: liftStartY,
+    };
+    floorZones.push(deckFloorZone);
+
+    platforms.push({
+      id: 'l1_rooftop_lift',
+      label: 'Rooftop Cargo Lift',
+      trigger: 'interact',
+      state: 'idle_start',
+      startX: liftX,
+      startY: liftStartY,
+      startZ: liftZ,
+      endX: liftX,
+      endY: liftEndY,
+      endZ: liftZ,
+      x: liftX,
+      y: liftStartY,
+      z: liftZ,
+      prevX: liftX,
+      prevY: liftStartY,
+      prevZ: liftZ,
+      dx: 0,
+      dy: 0,
+      dz: 0,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      speed: 2.6,
+      waitDuration: 0,
+      waitTimer: 0,
+      warningDuration: 0,
+      warningTimer: 0,
+      halfW,
+      halfD,
+      thickness: thick,
+      deckCollider,
+      deckFloorZone,
+      meshGroup: liftGroup,
+      extraColliders: [],
+      extraFloorZones: [],
+      extraDestructibles: [],
+      callSwitches: [
+        { x: -10.8, y: 0.9, z: -8.85, radius: 2.5 },
+        { x: -14.25, y: 4.1, z: -8.85, radius: 2.5 },
+      ],
+      indicatorMats: [ledMat],
+      beaconLights: [],
+    });
+  }
 
   // Rooftop HVAC Fan Unit with Cylindrical Shroud Ring + Iconic Wooden Water Tower + Curved Vent Pipes!
   const fanHousing = new THREE.Mesh(new THREE.CylinderGeometry(1.38, 1.46, 1.05, 18), steelMat);
@@ -665,11 +888,34 @@ export function buildHollywoodLevel(textures: ProceduralTextureSet): LevelData {
     levelGroup.add(frame, posterMesh);
   });
 
-  // Iconic 1996 Art-Deco Octagonal Glass & Brass Cinema Ticket Booth (off to west side of entry)
+  // Iconic 1996 Art-Deco Octagonal Glass & Brass Cinema Ticket Booth (shatterable glass enclosure!)
   const ticketBooth = createCinemaTicketBoothModel();
   ticketBooth.position.set(-4.6, 0, -13.6);
   levelGroup.add(ticketBooth);
-  colliders.push({ minX: -5.75, maxX: -3.45, minY: 0, maxY: 3.3, minZ: -14.75, maxZ: -12.45 });
+  // Solid lower base counter & roof cap remain solid; middle glass enclosure breaks on hit
+  colliders.push({ minX: -5.75, maxX: -3.45, minY: 0, maxY: 1.12, minZ: -14.75, maxZ: -12.45 });
+  colliders.push({ minX: -5.75, maxX: -3.45, minY: 2.55, maxY: 3.3, minZ: -14.75, maxZ: -12.45 });
+  const boothGlassCollider: AABBCollider = {
+    minX: -5.58,
+    maxX: -3.62,
+    minY: 1.12,
+    maxY: 2.55,
+    minZ: -14.58,
+    maxZ: -12.62,
+    tag: 'destructible:l1_booth_glass',
+  };
+  colliders.push(boothGlassCollider);
+  const boothGlassMesh = ticketBooth.userData.glassMesh as THREE.Object3D | undefined;
+  destructibles.push(
+    createDestructibleProp({
+      id: 'l1_booth_glass',
+      kind: 'glass',
+      bounds: boothGlassCollider,
+      collider: boothGlassCollider,
+      hp: 15,
+      meshes: boothGlassMesh ? [boothGlassMesh] : [],
+    }),
+  );
 
   // Raised Cinema Sidewalk Apron Curb
   const sidewalkMat = new THREE.MeshStandardMaterial({
@@ -979,19 +1225,59 @@ export function buildHollywoodLevel(textures: ProceduralTextureSet): LevelData {
   });
 
   // =========================================================================
-  // 5. STREET COVER: LAPD POLICE CRUISERS, CRATES, STREETLAMPS
+  // 5. STREET COVER: LAPD POLICE CRUISERS, CRATES, STREETLAMPS (DESTRUCTIBLE)
   // =========================================================================
   const cruiser1 = createPoliceCruiserModel(textures);
   cruiser1.position.set(-2.5, 0, 7.2);
   cruiser1.rotation.y = 0.28;
   levelGroup.add(cruiser1);
-  colliders.push({ minX: -4.2, maxX: -0.8, minY: 0, maxY: 1.7, minZ: 4.8, maxZ: 9.6 });
+  colliders.push({ minX: -4.2, maxX: -0.8, minY: 0, maxY: 1.06, minZ: 4.8, maxZ: 9.6 });
+  const cruiser1GlassCol: AABBCollider = {
+    minX: -3.65,
+    maxX: -1.35,
+    minY: 1.06,
+    maxY: 1.66,
+    minZ: 5.7,
+    maxZ: 8.4,
+    tag: 'destructible:l1_cruiser1_glass',
+  };
+  colliders.push(cruiser1GlassCol);
+  destructibles.push(
+    createDestructibleProp({
+      id: 'l1_cruiser1_glass',
+      kind: 'glass',
+      bounds: cruiser1GlassCol,
+      collider: cruiser1GlassCol,
+      hp: 15,
+      meshes: (cruiser1.userData.glassMeshes as THREE.Object3D[]) ?? [],
+    }),
+  );
 
   const cruiser2 = createPoliceCruiserModel(textures);
   cruiser2.position.set(7.5, 0, -5.5);
   cruiser2.rotation.y = -0.35;
   levelGroup.add(cruiser2);
-  colliders.push({ minX: 5.8, maxX: 9.2, minY: 0, maxY: 1.7, minZ: -8.0, maxZ: -3.0 });
+  colliders.push({ minX: 5.8, maxX: 9.2, minY: 0, maxY: 1.06, minZ: -8.0, maxZ: -3.0 });
+  const cruiser2GlassCol: AABBCollider = {
+    minX: 6.35,
+    maxX: 8.65,
+    minY: 1.06,
+    maxY: 1.66,
+    minZ: -6.9,
+    maxZ: -4.2,
+    tag: 'destructible:l1_cruiser2_glass',
+  };
+  colliders.push(cruiser2GlassCol);
+  destructibles.push(
+    createDestructibleProp({
+      id: 'l1_cruiser2_glass',
+      kind: 'glass',
+      bounds: cruiser2GlassCol,
+      collider: cruiser2GlassCol,
+      hp: 15,
+      meshes: (cruiser2.userData.glassMeshes as THREE.Object3D[]) ?? [],
+    }),
+  );
 
   const polLight1 = new THREE.PointLight(0xff2244, 8, 12, 1.8);
   polLight1.position.set(-2.5, 2.1, 7.2);
@@ -1000,52 +1286,119 @@ export function buildHollywoodLevel(textures: ProceduralTextureSet): LevelData {
   levelGroup.add(polLight1, polLight2);
   policeLights.push(polLight1, polLight2);
 
-  // Stacked EDF Supply Crates for cover
+  // Stacked/ground EDF Supply Crates (destructible cover with wood splinters!)
   const cratePositions: Array<[number, number, number, number]> = [
     [-8.5, 0.75, -6.5, 1.5],
     [-7.0, 0.75, -6.8, 1.5],
-    [-7.8, 2.25, -6.6, 1.4],
+    [-7.8, 0.75, -8.4, 1.4],
     [12.5, 0.75, 2.5, 1.5],
     [12.5, 0.75, -10.5, 1.5],
     [1.8, 0.75, 13.5, 1.5],
     [3.4, 0.75, 13.5, 1.5],
     [-16.8, 3.85, -4.5, 1.3],
   ];
-  cratePositions.forEach(([cx, cy, cz, s]) => {
-    addBox(s, s, s, cx, cy, cz, crateMat, true);
+  cratePositions.forEach(([cx, cy, cz, s], idx) => {
+    const id = `l1_crate_${idx}`;
+    const mesh = addBox(s, s, s, cx, cy, cz, crateMat, true, true, `destructible:${id}`);
+    const col = colliders[colliders.length - 1];
+    destructibles.push(
+      createDestructibleProp({
+        id,
+        kind: 'crate',
+        bounds: col,
+        collider: col,
+        hp: 35,
+        meshes: [mesh],
+      }),
+    );
   });
 
-  // Curved Gooseneck Los Angeles Sodium Streetlamps along Hollywood Blvd!
+  // Curved Gooseneck Los Angeles Sodium Streetlamps along Hollywood Blvd (shootable bulbs!)
   const lampCoords: Array<[number, number]> = [
     [-11.2, 13.0],
     [11.2, 13.0],
     [-11.2, -11.0],
     [11.2, -11.0],
   ];
-  lampCoords.forEach(([lx, lz]) => {
-    const lamp = createGooseneckLampModel(lx < 0 ? 1 : -1);
+  lampCoords.forEach(([lx, lz], idx) => {
+    const facingSign: -1 | 1 = lx < 0 ? 1 : -1;
+    const lamp = createGooseneckLampModel(facingSign);
     lamp.position.set(lx, 0, lz);
     levelGroup.add(lamp);
+    const globeX = lx + facingSign * 1.28;
+    const globeY = 5.66;
+    const channelId = `l1_streetlamp_${idx}`;
+    const globeMat = lamp.userData.globeMat as THREE.MeshBasicMaterial | undefined;
+    neonLightMaps.registerExistingSign({
+      id: channelId,
+      worldX: globeX,
+      worldZ: lz,
+      streetRadius: 9.5,
+      colorHex: '#ffd685',
+      brokenness: 0,
+      tubeMat: globeMat,
+    });
+    destructibles.push(
+      createDestructibleProp({
+        id: channelId,
+        kind: 'lamp',
+        bounds: {
+          minX: globeX - 0.55,
+          maxX: globeX + 0.55,
+          minY: globeY - 0.45,
+          maxY: globeY + 0.45,
+          minZ: lz - 0.55,
+          maxZ: lz + 0.55,
+          tag: `destructible:${channelId}`,
+        },
+        hp: 10,
+        meshes: [],
+        hideMeshesOnDestroy: false,
+        lightMapChannelId: channelId,
+        emissiveMat: globeMat,
+        baseEmissiveColorHex: 0xffd685,
+      }),
+    );
   });
+  neonLightMaps.forceInitialRender();
 
-  // Sculpted Red Cast-Iron Fire Hydrants along Hollywood Blvd Curb (West hydrant is drinkable!)
+  // Sculpted Red Cast-Iron Fire Hydrants along Hollywood Blvd Curb (shootable water geysers!)
   [
     [-12.2, 9.6],
     [12.2, -8.8],
-  ].forEach(([hx, hz]) => {
+  ].forEach(([hx, hz], idx) => {
     const hydrant = createFireHydrantModel();
     hydrant.position.set(hx, 0, hz);
     levelGroup.add(hydrant);
+    const id = `l1_hydrant_${idx}`;
+    destructibles.push(
+      createDestructibleProp({
+        id,
+        kind: 'hydrant',
+        bounds: {
+          minX: hx - 0.4,
+          maxX: hx + 0.4,
+          minY: 0,
+          maxY: 1.05,
+          minZ: hz - 0.4,
+          maxZ: hz + 0.4,
+          tag: `destructible:${id}`,
+        },
+        hp: 18,
+        meshes: [],
+        hideMeshesOnDestroy: false,
+      }),
+    );
   });
-  interactiveProps.push({
-    id: 'l1_water_hydrant',
-    kind: 'water',
-    pos: new THREE.Vector3(-12.2, 0.7, 9.6),
-    prompt: '[E] Drink from Hydrant (+2 HP)',
-    usesLeft: 3,
-    maxUses: 3,
-    toggleState: false,
-  });
+  interactiveProps.push(
+    createWaterSourceProp({
+      id: 'l1_water_hydrant',
+      pos: new THREE.Vector3(-12.2, 0.7, 9.6),
+      prompt: '[E] Drink from Hydrant (+2 HP)',
+      emptyPrompt: 'Hydrant Dry',
+      emptyToast: 'Hydrant pressure is dry!',
+    }),
+  );
 
   // 1. Atomic Cola Machine outside Starlite Cinema East Entry
   addBox(0.9, 2.0, 0.65, 5.4, 1.0, -15.1, new THREE.MeshStandardMaterial({ color: 0xb91c1c, roughness: 0.35, metalness: 0.4 }), true);
@@ -1055,18 +1408,16 @@ export function buildHollywoodLevel(textures: ProceduralTextureSet): LevelData {
   );
   colaGlow.position.set(5.4, 1.22, -14.76);
   levelGroup.add(colaGlow);
-  interactiveProps.push({
-    id: 'l1_cola',
-    kind: 'cola',
-    pos: new THREE.Vector3(5.4, 1.1, -14.8),
-    prompt: '[E] Buy Atomic Cola (+5 HP)',
-    usesLeft: 3,
-    maxUses: 3,
-    toggleState: false,
-    indicatorMesh: colaGlow,
-  });
+  interactiveProps.push(
+    createColaMachineProp({
+      id: 'l1_cola',
+      pos: new THREE.Vector3(5.4, 1.1, -14.8),
+      prompt: '[E] Buy Atomic Cola (+5 HP)',
+      indicatorMesh: colaGlow,
+    }),
+  );
 
-  // 2. Starlite Cinema Lobby Light Switch + Overhead Lobby Light
+  // 2. Starlite Cinema Lobby Light Switch + Overhead Lobby Light + Dynamic LightMap Link
   const lobbyCeilingLight = new THREE.PointLight(0xffcf77, 15, 22, 1.4);
   lobbyCeilingLight.position.set(0, 5.4, -20.5);
   levelGroup.add(lobbyCeilingLight);
@@ -1077,18 +1428,20 @@ export function buildHollywoodLevel(textures: ProceduralTextureSet): LevelData {
   );
   lightSwLed.position.set(4.35, 1.35, -16.62);
   levelGroup.add(lightSwPlate, lightSwLed);
-  interactiveProps.push({
-    id: 'l1_light_switch',
-    kind: 'light',
-    pos: new THREE.Vector3(4.35, 1.35, -16.6),
-    prompt: '[E] Toggle Cinema Lights',
-    usesLeft: 999,
-    maxUses: 999,
-    toggleState: true,
-    targetLight: lobbyCeilingLight,
-    baseIntensity: 15,
-    indicatorMesh: lightSwLed,
-  });
+  interactiveProps.push(
+    createLightSwitchProp({
+      id: 'l1_light_switch',
+      pos: new THREE.Vector3(4.35, 1.35, -16.6),
+      prompt: '[E] Toggle Cinema Lights',
+      targetLight: lobbyCeilingLight,
+      baseIntensity: 15,
+      indicatorMesh: lightSwLed,
+      onToggleLightMap: (enabled, lightMaps) => {
+        lightMaps.setCinemaLightScale(enabled ? 1.0 : 0.14);
+        lightMaps.setChannelEnabled('starlite_marquee', enabled);
+      },
+    }),
+  );
 
   // 3. Cinema VIP Wall Mirror (East Lobby Wall)
   const mirrorFrame = addBox(0.08, 1.4, 1.7, 13.46, 1.75, -24.0, brassMat, false, false);
@@ -1099,17 +1452,15 @@ export function buildHollywoodLevel(textures: ProceduralTextureSet): LevelData {
   mirrorGlass.rotation.y = -Math.PI / 2;
   mirrorGlass.position.set(13.4, 1.75, -24.0);
   levelGroup.add(mirrorFrame, mirrorGlass);
-  interactiveProps.push({
-    id: 'l1_mirror',
-    kind: 'mirror',
-    pos: new THREE.Vector3(13.4, 1.6, -24.0),
-    prompt: '[E] Check Mirror',
-    usesLeft: 999,
-    maxUses: 999,
-    toggleState: false,
-  });
+  interactiveProps.push(
+    createMirrorProp({
+      id: 'l1_mirror',
+      pos: new THREE.Vector3(13.4, 1.6, -24.0),
+      prompt: '[E] Check Mirror',
+    }),
+  );
 
-  // 4. East Alley Security Camera Terminal
+  // 4. East Alley Security Camera Terminal (marks enemies on Automap)
   addBox(0.7, 1.35, 0.95, 18.6, 0.675, -3.4, darkMetalMat, true);
   const camScreen = new THREE.Mesh(
     new THREE.PlaneGeometry(0.72, 0.46),
@@ -1118,16 +1469,14 @@ export function buildHollywoodLevel(textures: ProceduralTextureSet): LevelData {
   camScreen.rotation.y = -Math.PI / 2;
   camScreen.position.set(18.24, 1.08, -3.4);
   levelGroup.add(camScreen);
-  interactiveProps.push({
-    id: 'l1_camera',
-    kind: 'camera',
-    pos: new THREE.Vector3(18.2, 1.1, -3.4),
-    prompt: '[E] Check Security Camera Feed',
-    usesLeft: 999,
-    maxUses: 999,
-    toggleState: false,
-    indicatorMesh: camScreen,
-  });
+  interactiveProps.push(
+    createCameraTerminalProp({
+      id: 'l1_camera',
+      pos: new THREE.Vector3(18.2, 1.1, -3.4),
+      prompt: '[E] Scan Hostiles via Security Camera',
+      indicatorMesh: camScreen,
+    }),
+  );
 
   // Iconic California Palm Trees framing Hollywood Boulevard & Perimeter Skyline!
   const palmSpots: Array<[number, number, number]> = [
@@ -1250,10 +1599,26 @@ export function buildHollywoodLevel(textures: ProceduralTextureSet): LevelData {
     { type: 'freezer_ammo', x: 8.3, y: 3.0, z: -31.0 },
 
     // SECRET #5 STASH — NE Alley Hidden EDF Armory Cache
+    { type: 'weapon_shrinker', x: 23.5, y: 0, z: -21.0 },
+    { type: 'shrinker_ammo', x: 24.8, y: 0, z: -20.0 },
     { type: 'devastator_ammo', x: 24.0, y: 0, z: -19.6 },
     { type: 'rockets', x: 22.4, y: 0, z: -18.4 },
+    { type: 'weapon_tripbomb', x: -22.5, y: 3.2, z: 2.0 },
+    { type: 'tripbomb_ammo', x: -21.0, y: 3.2, z: 2.0 },
     { type: 'armor', x: 25.4, y: 0, z: -18.4 },
     { type: 'pipebomb_ammo', x: 24.0, y: 0, z: -17.6 },
+
+    // Sprint 3B Inventory Items in Level 1
+    { type: 'item_jetpack', x: -17.5, y: 3.2, z: 2.5 },
+    { type: 'item_nightvision', x: -2.5, y: 0, z: -18.5 },
+    { type: 'item_holo', x: 3.5, y: 0, z: 2.5 },
+    { type: 'item_medkit', x: 15.8, y: 1.4, z: 9.8 },
+    // Sprint 4B Scuba Gear + Underwater Secret #6 Cistern Loot
+    { type: 'item_scuba', x: -18.5, y: 3.2, z: 9.8 },
+    { type: 'atomic', x: -20.4, y: 0.5, z: 21.5 },
+    { type: 'armor', x: -21.4, y: 0.5, z: 20.6 },
+    { type: 'devastator_ammo', x: -19.4, y: 0.5, z: 20.6 },
+    { type: 'freezer_ammo', x: -20.4, y: 0.5, z: 17.8 },
   ];
 
   // Radioactive Toxic Waste Puddles (persistent environmental DoT hazard zones)
@@ -1278,7 +1643,7 @@ export function buildHollywoodLevel(textures: ProceduralTextureSet): LevelData {
     doorCollider,
     doorLight,
     doorPos: { x: 19.5, z: 0, baseY: 1.9 },
-    bounds: { minX: -27.2, maxX: 27.6, minZ: -33.6, maxZ: 22.8 },
+    bounds: { minX: -27.2, maxX: 27.6, minZ: -33.6, maxZ: 23.4 },
     nukeSwitchPos,
     nukeButtonMesh,
     rotatingFans,
@@ -1287,6 +1652,9 @@ export function buildHollywoodLevel(textures: ProceduralTextureSet): LevelData {
     neonLightMaps,
     secrets,
     interactiveProps,
+    destructibles,
+    platforms,
+    waterZones,
     barrelSpawns,
     hazardSpawns,
     pickupSpawns,

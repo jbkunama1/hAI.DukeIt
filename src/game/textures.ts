@@ -32,6 +32,7 @@ export interface ProceduralTextureSet {
   bloodFloorDecals: THREE.CanvasTexture[];
   bloodWallDecals: THREE.CanvasTexture[];
   enemySprites: Record<EnemyType, THREE.CanvasTexture>;
+  enemySpriteAtlas: THREE.CanvasTexture;
   skyDome: THREE.CanvasTexture;
   brickBump: THREE.CanvasTexture;
   concreteBump: THREE.CanvasTexture;
@@ -40,6 +41,20 @@ export interface ProceduralTextureSet {
   posterC: THREE.CanvasTexture;
   dispose: () => void;
 }
+
+export const ENEMY_ATLAS_COLS = 16; // 8 facing angles x 2 stride frames
+export const ENEMY_ATLAS_ROWS = 8;  // 7 enemy types + 1 spare power-of-2 row
+export const ENEMY_ATLAS_CELL = 128;
+
+export const ENEMY_ATLAS_ROW: Record<EnemyType, number> = {
+  trooper: 0,
+  pigcop: 1,
+  octabrain: 2,
+  enforcer: 3,
+  commander: 4,
+  sentry: 5,
+  boss: 6,
+};
 
 function finalizeTexture(
   canvas: HTMLCanvasElement,
@@ -1081,14 +1096,267 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
   const posterB = makeMoviePoster('CYBER COP 96', 'RATED R · 70MM', '#0f172a', '#7c2d12', '#f97316');
   const posterC = makeMoviePoster('MARS ATTACK!', 'NOW PLAYING', '#3b0764', '#881337', '#22d3ee');
 
-  // 24. Authentic 1996 Hand-Painted Enemy Sprite Textures (Border Flood-Fill Chroma-Key + Despill!)
+  // 24. Authentic 1996 Hand-Painted Enemy Sprite Textures + Shared 8-Angle GPU Atlas
+  const [atlasCanvas, atlasCtx] = makeCanvas(
+    ENEMY_ATLAS_COLS * ENEMY_ATLAS_CELL,
+    ENEMY_ATLAS_ROWS * ENEMY_ATLAS_CELL,
+  );
+  atlasCtx.clearRect(0, 0, atlasCanvas.width, atlasCanvas.height);
+  const enemySpriteAtlas = new THREE.CanvasTexture(atlasCanvas);
+  enemySpriteAtlas.colorSpace = THREE.SRGBColorSpace;
+  enemySpriteAtlas.wrapS = THREE.ClampToEdgeWrapping;
+  enemySpriteAtlas.wrapT = THREE.ClampToEdgeWrapping;
+  enemySpriteAtlas.magFilter = THREE.NearestFilter;
+  enemySpriteAtlas.minFilter = THREE.LinearFilter;
+  enemySpriteAtlas.generateMipmaps = false;
+  enemySpriteAtlas.anisotropy = 1;
+  track(enemySpriteAtlas);
+
+  const [atlasPoseCanvas, atlasPoseCtx] = makeCanvas(ENEMY_ATLAS_CELL, ENEMY_ATLAS_CELL);
+  const [atlasRearCanvas, atlasRearCtx] = makeCanvas(ENEMY_ATLAS_CELL, ENEMY_ATLAS_CELL);
+
+  const drawRearSilhouetteOverlay = (
+    ctx: CanvasRenderingContext2D,
+    type: EnemyType,
+    isOblique: boolean,
+  ): void => {
+    const cx = ENEMY_ATLAS_CELL * 0.5 + (isOblique ? -4 : 0);
+    ctx.save();
+    if (type === 'trooper') {
+      // Twin rocket jetpack canisters & dark lizard helmet shell
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(cx - 18, 34, 36, 38);
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillRect(cx - 16, 36, 12, 34);
+      ctx.fillRect(cx + 4, 36, 12, 34);
+      ctx.fillStyle = '#f97316';
+      ctx.fillRect(cx - 14, 68, 8, 6);
+      ctx.fillRect(cx + 6, 68, 8, 6);
+      ctx.fillStyle = '#15803d';
+      ctx.fillRect(cx - 11, 14, 22, 20);
+    } else if (type === 'pigcop') {
+      // LARD tactical vest backplate + brass shotgun shell bandolier + curly tail
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(cx - 22, 34, 44, 42);
+      ctx.fillStyle = '#facc15';
+      ctx.font = 'bold 9px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('LARD', cx, 50);
+      ctx.fillStyle = '#dc2626';
+      for (let i = -2; i <= 2; i++) {
+        ctx.fillRect(cx + i * 7 - 2, 56, 4, 9);
+      }
+      ctx.strokeStyle = '#fb7185';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(cx, 82, 6, 0, Math.PI * 1.5);
+      ctx.stroke();
+    } else if (type === 'octabrain') {
+      // Dorsal brain ridges & dark spine ridge (occludes front face/eyes)
+      ctx.fillStyle = '#4c1d95';
+      ctx.beginPath();
+      ctx.ellipse(cx, 44, 28, 28, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#a78bfa';
+      ctx.lineWidth = 3;
+      for (let r = -1; r <= 1; r++) {
+        ctx.beginPath();
+        ctx.moveTo(cx + r * 9, 20);
+        ctx.lineTo(cx + r * 11, 68);
+        ctx.stroke();
+      }
+    } else if (type === 'enforcer') {
+      // Reptilian dorsal spine & shoulder launcher backplate
+      ctx.fillStyle = '#18181b';
+      ctx.fillRect(cx - 20, 38, 40, 40);
+      ctx.fillStyle = '#b45309';
+      for (let s = 0; s < 4; s++) {
+        ctx.fillRect(cx - 4, 22 + s * 14, 8, 10);
+      }
+      ctx.fillStyle = '#ef4444';
+      ctx.fillRect(cx - 12, 48, 24, 6);
+    } else if (type === 'commander') {
+      // Imperial rear cape carapace & glowing antigrav thruster core
+      ctx.fillStyle = '#2e1065';
+      ctx.fillRect(cx - 26, 26, 52, 62);
+      ctx.strokeStyle = '#fbbf24';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(cx - 20, 32, 40, 48);
+      ctx.fillStyle = '#38bdf8';
+      ctx.beginPath();
+      ctx.arc(cx, 66, 9, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (type === 'sentry') {
+      // Rear exhaust vent grille & dual amber thrusters (no front scanner eye)
+      ctx.fillStyle = '#1c1917';
+      ctx.fillRect(cx - 28, 50, 56, 38);
+      ctx.fillStyle = '#f97316';
+      ctx.fillRect(cx - 22, 62, 14, 12);
+      ctx.fillRect(cx + 8, 62, 14, 12);
+      ctx.fillStyle = '#71717a';
+      ctx.fillRect(cx - 2, 24, 4, 26);
+    } else if (type === 'boss') {
+      // Colossal twin bio-coolant exhaust stacks & dorsal titanium spine
+      ctx.fillStyle = '#18181b';
+      ctx.fillRect(cx - 32, 32, 64, 56);
+      ctx.fillStyle = '#52525b';
+      ctx.fillRect(cx - 28, 22, 16, 44);
+      ctx.fillRect(cx + 12, 22, 16, 44);
+      ctx.fillStyle = '#22c55e';
+      ctx.fillRect(cx - 24, 28, 8, 30);
+      ctx.fillRect(cx + 16, 28, 8, 30);
+      ctx.fillStyle = '#eab308';
+      ctx.fillRect(cx - 8, 38, 16, 44);
+    }
+    ctx.restore();
+  };
+
+  const populateAtlasEnemyRow = (type: EnemyType, srcCanvas: HTMLCanvasElement): void => {
+    const row = ENEMY_ATLAS_ROW[type];
+    const cell = ENEMY_ATLAS_CELL;
+    const pad = 2;
+    const inner = cell - pad * 2;
+    const sw = srcCanvas.width;
+    const sh = srcCanvas.height;
+    const splitY = Math.round(sh * 0.62);
+
+    // Clear entire row before stamping all 16 directional + stride cells
+    atlasCtx.clearRect(0, row * cell, ENEMY_ATLAS_COLS * cell, cell);
+
+    for (let dirBin = 0; dirBin < 8; dirBin++) {
+      // Symmetry mapping: bins 5,6,7 mirror bins 3,2,1 horizontally
+      const baseBin = dirBin > 4 ? 8 - dirBin : dirBin;
+      const mirrorX = dirBin > 4;
+      const isBack = baseBin === 4;
+      const isRearOblique = baseBin === 3;
+      const isProfile = baseBin === 2;
+      const isFrontOblique = baseBin === 1;
+
+      const widthScale = isProfile ? 0.68 : isFrontOblique || isRearOblique ? 0.86 : 1.0;
+      const drawW = inner * widthScale;
+      const drawX = (cell - drawW) * 0.5;
+
+      for (let stride = 0; stride < 2; stride++) {
+        atlasPoseCtx.clearRect(0, 0, cell, cell);
+
+        // Build stride-animated sprite pose in cell space (upper bob + alternating lower stride)
+        const bobY = stride === 1 ? -2.5 : 0;
+        const leftLegY = stride === 0 ? -3.5 : 2.5;
+        const rightLegY = stride === 0 ? 2.5 : -3.5;
+        const leftLegX = stride === 0 ? -2.5 : 1.5;
+        const rightLegX = stride === 0 ? 1.5 : -2.5;
+
+        const destSplitY = pad + inner * 0.62;
+        const upperH = inner * 0.62;
+        const lowerH = inner * 0.38;
+
+        atlasPoseCtx.save();
+        if (mirrorX) {
+          atlasPoseCtx.translate(cell, 0);
+          atlasPoseCtx.scale(-1, 1);
+        }
+
+        // Upper torso/head
+        atlasPoseCtx.drawImage(
+          srcCanvas,
+          0,
+          0,
+          sw,
+          splitY,
+          drawX,
+          pad + bobY,
+          drawW,
+          upperH + 1,
+        );
+
+        if (type === 'sentry') {
+          // Sentry crawler track shift
+          const trackShift = stride === 1 ? 2 : 0;
+          atlasPoseCtx.drawImage(
+            srcCanvas,
+            0,
+            splitY,
+            sw,
+            sh - splitY,
+            drawX + (stride === 1 ? 1.5 : -1.5),
+            destSplitY + trackShift,
+            drawW,
+            lowerH - 2,
+          );
+        } else {
+          // Alternating left & right half legs/tentacles
+          atlasPoseCtx.drawImage(
+            srcCanvas,
+            0,
+            splitY,
+            sw * 0.5,
+            sh - splitY,
+            drawX + leftLegX,
+            destSplitY + leftLegY,
+            drawW * 0.5,
+            lowerH - 2,
+          );
+          atlasPoseCtx.drawImage(
+            srcCanvas,
+            sw * 0.5,
+            splitY,
+            sw * 0.5,
+            sh - splitY,
+            drawX + drawW * 0.5 + rightLegX,
+            destSplitY + rightLegY,
+            drawW * 0.5,
+            lowerH - 2,
+          );
+        }
+
+        // Directional shading so angles read clearly in 3D space
+        if (isFrontOblique || isProfile) {
+          atlasPoseCtx.globalCompositeOperation = 'source-atop';
+          const grad = atlasPoseCtx.createLinearGradient(drawX, 0, drawX + drawW, 0);
+          grad.addColorStop(0, isProfile ? 'rgba(0,0,0,0.42)' : 'rgba(0,0,0,0.22)');
+          grad.addColorStop(0.65, 'rgba(0,0,0,0)');
+          grad.addColorStop(1, 'rgba(255,255,255,0.06)');
+          atlasPoseCtx.fillStyle = grad;
+          atlasPoseCtx.fillRect(0, 0, cell, cell);
+          atlasPoseCtx.globalCompositeOperation = 'source-over';
+        } else if (isBack || isRearOblique) {
+          atlasPoseCtx.globalCompositeOperation = 'source-atop';
+          atlasPoseCtx.fillStyle = isBack ? 'rgba(8, 10, 18, 0.48)' : 'rgba(8, 10, 18, 0.34)';
+          atlasPoseCtx.fillRect(0, 0, cell, cell);
+          atlasPoseCtx.globalCompositeOperation = 'source-over';
+
+          // Stamp type-specific backpack / vest / dorsal spine overlay clipped inside sprite alpha
+          atlasRearCtx.clearRect(0, 0, cell, cell);
+          atlasRearCtx.drawImage(atlasPoseCanvas, 0, 0);
+          atlasRearCtx.globalCompositeOperation = 'source-atop';
+          drawRearSilhouetteOverlay(atlasRearCtx, type, isRearOblique);
+          atlasRearCtx.globalCompositeOperation = 'source-over';
+          atlasPoseCtx.clearRect(0, 0, cell, cell);
+          atlasPoseCtx.drawImage(atlasRearCanvas, 0, 0);
+        }
+
+        atlasPoseCtx.restore();
+
+        const col = dirBin * 2 + stride;
+        atlasCtx.drawImage(atlasPoseCanvas, col * cell, row * cell);
+      }
+    }
+    enemySpriteAtlas.needsUpdate = true;
+  };
+
   const makeChromaSpriteTexture = (
+    enemyType: EnemyType,
     imgUrl: string,
     keyMode: 'green' | 'magenta',
     outW: number,
     outH: number,
   ): THREE.CanvasTexture => {
     const [sc, sctx] = makeCanvas(outW, outH);
+    // Pre-populate synchronous fallback silhouette in atlas until async sprite image finishes loading
+    sctx.fillStyle = enemyType === 'pigcop' ? '#334155' : enemyType === 'octabrain' ? '#6b21a8' : '#15803d';
+    sctx.fillRect(outW * 0.25, outH * 0.14, outW * 0.5, outH * 0.78);
+    populateAtlasEnemyRow(enemyType, sc);
+    sctx.clearRect(0, 0, outW, outH);
     const tex = new THREE.CanvasTexture(sc);
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.wrapS = THREE.ClampToEdgeWrapping;
@@ -1206,15 +1474,430 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
 
       sctx.putImageData(imgData, 0, 0);
       tex.needsUpdate = true;
+      populateAtlasEnemyRow(enemyType, sc);
     };
     img.src = imgUrl;
     return track(tex);
   };
 
+  const makeProceduralEnemySprite = (
+    kind: 'enforcer' | 'commander' | 'sentry' | 'boss',
+    outW: number,
+    outH: number,
+  ): THREE.CanvasTexture => {
+    const [sc, sctx] = makeCanvas(outW, outH);
+    sctx.clearRect(0, 0, outW, outH);
+
+    if (kind === 'enforcer') {
+      // 1. Shadow beneath feet
+      sctx.fillStyle = 'rgba(0,0,0,0.55)';
+      sctx.beginPath();
+      sctx.ellipse(outW * 0.5, outH * 0.94, outW * 0.35, 18, 0, 0, Math.PI * 2);
+      sctx.fill();
+
+      // 2. Heavy armored cyber-reptilian legs & clawed combat boots
+      sctx.fillStyle = '#1c1917';
+      sctx.fillRect(118, 330, 52, 130);
+      sctx.fillRect(214, 330, 52, 130);
+      // Copper/steel armor greaves
+      sctx.fillStyle = '#78350f';
+      sctx.fillRect(114, 350, 56, 85);
+      sctx.fillRect(214, 350, 56, 85);
+      sctx.fillStyle = '#b45309';
+      sctx.fillRect(118, 360, 48, 65);
+      sctx.fillRect(218, 360, 48, 65);
+      // Steel clawed boots
+      sctx.fillStyle = '#3f3f46';
+      sctx.fillRect(100, 455, 76, 26);
+      sctx.fillRect(208, 455, 76, 26);
+      sctx.fillStyle = '#71717a';
+      sctx.fillRect(100, 455, 76, 8);
+      sctx.fillRect(208, 455, 76, 8);
+
+      // 3. Torso & Cyber-Armor
+      sctx.fillStyle = '#14532d'; // Scaled muscular reptilian flesh
+      sctx.fillRect(124, 175, 136, 175);
+      // Heavy tactical gunmetal plate
+      sctx.fillStyle = '#27272a';
+      sctx.fillRect(132, 185, 120, 135);
+      sctx.fillStyle = '#52525b';
+      sctx.fillRect(138, 195, 108, 115);
+      // Hazard/rank red chevrons on chest plate
+      sctx.fillStyle = '#dc2626';
+      sctx.fillRect(152, 225, 80, 12);
+      sctx.fillRect(162, 245, 60, 10);
+      // Cybernetic power core valve
+      sctx.fillStyle = '#f59e0b';
+      sctx.beginPath();
+      sctx.arc(192, 280, 14, 0, Math.PI * 2);
+      sctx.fill();
+      sctx.fillStyle = '#fef08a';
+      sctx.beginPath();
+      sctx.arc(192, 280, 6, 0, Math.PI * 2);
+      sctx.fill();
+
+      // 4. Left Arm with Shoulder Grenade Launcher Pod
+      sctx.fillStyle = '#1e293b';
+      sctx.fillRect(68, 165, 64, 52); // Pod box
+      sctx.fillStyle = '#dc2626'; // Grenade warheads loaded in tubes
+      sctx.beginPath();
+      sctx.arc(84, 185, 8, 0, Math.PI * 2);
+      sctx.arc(104, 185, 8, 0, Math.PI * 2);
+      sctx.arc(94, 202, 8, 0, Math.PI * 2);
+      sctx.fill();
+      // Arm & cybernetic claw
+      sctx.fillStyle = '#14532d';
+      sctx.fillRect(78, 218, 42, 95);
+      sctx.fillStyle = '#52525b';
+      sctx.fillRect(72, 305, 48, 38);
+
+      // 5. Right Arm with Heavy Rotary Assault Cannon
+      sctx.fillStyle = '#14532d';
+      sctx.fillRect(260, 180, 48, 85);
+      sctx.fillStyle = '#18181b';
+      sctx.fillRect(270, 245, 65, 85); // Receiver
+      sctx.fillStyle = '#71717a';
+      sctx.fillRect(290, 310, 18, 105); // Triple barrels
+      sctx.fillRect(310, 310, 18, 105);
+      sctx.fillRect(300, 325, 18, 95);
+      // Muzzle shroud clamp
+      sctx.fillStyle = '#eab308';
+      sctx.fillRect(285, 380, 48, 16);
+
+      // 6. Brutal Horned Alien Head & Glowing Cyber Visor
+      sctx.fillStyle = '#15803d';
+      sctx.fillRect(152, 78, 80, 102);
+      // Horns
+      sctx.fillStyle = '#78350f';
+      sctx.beginPath();
+      sctx.moveTo(152, 95);
+      sctx.lineTo(125, 45);
+      sctx.lineTo(162, 78);
+      sctx.closePath();
+      sctx.fill();
+      sctx.beginPath();
+      sctx.moveTo(232, 95);
+      sctx.lineTo(259, 45);
+      sctx.lineTo(222, 78);
+      sctx.closePath();
+      sctx.fill();
+      // Jagged teeth snarl
+      sctx.fillStyle = '#18181b';
+      sctx.fillRect(166, 145, 52, 22);
+      sctx.fillStyle = '#fef08a';
+      for (let t = 0; t < 5; t++) {
+        sctx.fillRect(170 + t * 9, 146, 4, 8);
+        sctx.fillRect(174 + t * 9, 157, 4, 8);
+      }
+      // Glowing Cyan/Red Cyber Visor
+      sctx.fillStyle = '#06b6d4';
+      sctx.fillRect(158, 106, 68, 16);
+      sctx.fillStyle = '#67e8f9';
+      sctx.fillRect(164, 110, 56, 8);
+      sctx.fillStyle = '#ffffff';
+      sctx.fillRect(176, 112, 16, 4);
+
+      // 7. Dark 1996 retro pixel outline stroke
+      sctx.strokeStyle = '#000000';
+      sctx.lineWidth = 4;
+      sctx.strokeRect(124, 175, 136, 175);
+      sctx.strokeRect(152, 78, 80, 102);
+      sctx.strokeRect(118, 330, 52, 130);
+      sctx.strokeRect(214, 330, 52, 130);
+    } else if (kind === 'commander') {
+      // 1. Floating Psionic Overlord Thruster / Energy Plume
+      const plume = sctx.createRadialGradient(outW * 0.5, 340, 12, outW * 0.5, 360, 68);
+      plume.addColorStop(0, 'rgba(56, 189, 248, 0.95)');
+      plume.addColorStop(0.4, 'rgba(168, 85, 247, 0.65)');
+      plume.addColorStop(1, 'rgba(147, 51, 234, 0)');
+      sctx.fillStyle = plume;
+      sctx.beginPath();
+      sctx.ellipse(outW * 0.5, 350, 78, 48, 0, 0, Math.PI * 2);
+      sctx.fill();
+
+      // Lower antigrav repulsor coils & hanging sensory tendrils
+      sctx.fillStyle = '#1e1b4b';
+      sctx.fillRect(165, 275, 90, 48);
+      sctx.fillStyle = '#38bdf8';
+      sctx.fillRect(175, 290, 70, 14);
+      sctx.strokeStyle = '#818cf8';
+      sctx.lineWidth = 5;
+      for (let t = 0; t < 6; t++) {
+        sctx.beginPath();
+        sctx.moveTo(160 + t * 20, 315);
+        sctx.quadraticCurveTo(150 + t * 22, 350, 162 + t * 19, 395);
+        sctx.stroke();
+      }
+
+      // 2. Imperial Royal Violet & Gold Body Carapace
+      sctx.fillStyle = '#3b0764';
+      sctx.fillRect(145, 115, 130, 168);
+      sctx.fillStyle = '#581c87';
+      sctx.fillRect(155, 125, 110, 148);
+      // Gold ornate chest glyphs & power conduits
+      sctx.strokeStyle = '#fbbf24';
+      sctx.lineWidth = 6;
+      sctx.strokeRect(165, 140, 90, 115);
+      sctx.fillStyle = '#ef4444';
+      sctx.beginPath();
+      sctx.arc(210, 195, 18, 0, Math.PI * 2);
+      sctx.fill();
+      sctx.fillStyle = '#fef08a';
+      sctx.beginPath();
+      sctx.arc(210, 195, 8, 0, Math.PI * 2);
+      sctx.fill();
+
+      // 3. Curved Floating Pauldrons
+      sctx.fillStyle = '#b45309';
+      sctx.fillRect(72, 100, 76, 70);
+      sctx.fillRect(272, 100, 76, 70);
+      sctx.fillStyle = '#f59e0b';
+      sctx.fillRect(80, 110, 60, 50);
+      sctx.fillRect(280, 110, 60, 50);
+
+      // 4. Twin Plasma Cannon Gauntlets
+      sctx.fillStyle = '#18181b';
+      sctx.fillRect(85, 175, 52, 95);
+      sctx.fillRect(283, 175, 52, 95);
+      sctx.fillStyle = '#38bdf8';
+      sctx.fillRect(95, 260, 32, 28);
+      sctx.fillRect(293, 260, 32, 28);
+      sctx.fillStyle = '#a855f7';
+      sctx.fillRect(99, 270, 24, 14);
+      sctx.fillRect(297, 270, 24, 14);
+
+      // 5. Majestic Horned Alien Cranium & Triple Crimson Psionic Eyes
+      sctx.fillStyle = '#4c1d95';
+      sctx.fillRect(165, 38, 90, 85);
+      // Triple gold horns
+      sctx.fillStyle = '#f59e0b';
+      sctx.beginPath();
+      sctx.moveTo(170, 45);
+      sctx.lineTo(135, 12);
+      sctx.lineTo(185, 38);
+      sctx.closePath();
+      sctx.fill();
+      sctx.beginPath();
+      sctx.moveTo(250, 45);
+      sctx.lineTo(285, 12);
+      sctx.lineTo(235, 38);
+      sctx.closePath();
+      sctx.fill();
+      sctx.beginPath();
+      sctx.moveTo(200, 38);
+      sctx.lineTo(210, 5);
+      sctx.lineTo(220, 38);
+      sctx.closePath();
+      sctx.fill();
+
+      // Triple Psionic Eyes
+      sctx.fillStyle = '#ef4444';
+      sctx.beginPath();
+      sctx.arc(190, 80, 7, 0, Math.PI * 2);
+      sctx.arc(230, 80, 7, 0, Math.PI * 2);
+      sctx.arc(210, 64, 8, 0, Math.PI * 2);
+      sctx.fill();
+      sctx.fillStyle = '#fef08a';
+      sctx.beginPath();
+      sctx.arc(190, 80, 3, 0, Math.PI * 2);
+      sctx.arc(230, 80, 3, 0, Math.PI * 2);
+      sctx.arc(210, 64, 4, 0, Math.PI * 2);
+      sctx.fill();
+    } else if (kind === 'sentry') {
+      // Sentry Drone (320x240): Low wedge hover/crawler drone
+      sctx.fillStyle = 'rgba(0,0,0,0.6)';
+      sctx.beginPath();
+      sctx.ellipse(outW * 0.5, 215, 110, 16, 0, 0, Math.PI * 2);
+      sctx.fill();
+
+      // Armored Tracked Flanks
+      sctx.fillStyle = '#1c1917';
+      sctx.fillRect(36, 138, 62, 70);
+      sctx.fillRect(222, 138, 62, 70);
+      sctx.fillStyle = '#44403c';
+      sctx.fillRect(42, 144, 50, 58);
+      sctx.fillRect(228, 144, 50, 58);
+      // Track wheels & sprockets
+      sctx.fillStyle = '#a8a29e';
+      for (let w = 0; w < 3; w++) {
+        sctx.beginPath();
+        sctx.arc(54 + w * 14, 185, 5, 0, Math.PI * 2);
+        sctx.arc(240 + w * 14, 185, 5, 0, Math.PI * 2);
+        sctx.fill();
+      }
+
+      // Main Wedge Armored Chassis
+      sctx.fillStyle = '#292524';
+      sctx.fillRect(82, 118, 156, 82);
+      sctx.fillStyle = '#3f3f46';
+      sctx.fillRect(92, 128, 136, 64);
+      // Yellow/Black Hazard Warning Stripe along front bumper
+      sctx.fillStyle = '#eab308';
+      sctx.fillRect(86, 186, 148, 16);
+      sctx.fillStyle = '#18181b';
+      for (let s = 0; s < 7; s++) {
+        sctx.beginPath();
+        sctx.moveTo(92 + s * 20, 186);
+        sctx.lineTo(102 + s * 20, 186);
+        sctx.lineTo(94 + s * 20, 202);
+        sctx.lineTo(84 + s * 20, 202);
+        sctx.closePath();
+        sctx.fill();
+      }
+
+      // Twin Micro-Chain Guns protruding from flanks
+      sctx.fillStyle = '#71717a';
+      sctx.fillRect(68, 162, 18, 28);
+      sctx.fillRect(234, 162, 18, 28);
+      sctx.fillStyle = '#18181b';
+      sctx.fillRect(65, 188, 22, 14);
+      sctx.fillRect(233, 188, 22, 14);
+
+      // Hemispherical Scanner Turret Dome
+      sctx.fillStyle = '#18181b';
+      sctx.beginPath();
+      sctx.arc(160, 122, 36, Math.PI, 0, false);
+      sctx.fill();
+      // Glowing Red/Amber Optical Eye
+      sctx.fillStyle = '#dc2626';
+      sctx.beginPath();
+      sctx.arc(160, 115, 18, 0, Math.PI * 2);
+      sctx.fill();
+      sctx.fillStyle = '#fbbf24';
+      sctx.beginPath();
+      sctx.arc(160, 115, 8, 0, Math.PI * 2);
+      sctx.fill();
+
+      // Top Warning Siren/Beacon (blinks during self-destruct windup!)
+      sctx.fillStyle = '#ef4444';
+      sctx.fillRect(152, 68, 16, 18);
+      sctx.fillStyle = '#fef08a';
+      sctx.fillRect(155, 72, 10, 10);
+      sctx.fillStyle = '#71717a';
+      sctx.fillRect(148, 86, 24, 6);
+    } else if (kind === 'boss') {
+      // 512x512 CYBER-OVERLORD BIO-REACTOR BOSS
+      sctx.fillStyle = 'rgba(0,0,0,0.65)';
+      sctx.beginPath();
+      sctx.ellipse(256, 480, 210, 28, 0, 0, Math.PI * 2);
+      sctx.fill();
+
+      // Colossal Hydraulic Armored Greaves & Steel Stompers
+      sctx.fillStyle = '#18181b';
+      sctx.fillRect(138, 330, 84, 138);
+      sctx.fillRect(290, 330, 84, 138);
+      sctx.fillStyle = '#27272a';
+      sctx.fillRect(144, 342, 72, 116);
+      sctx.fillRect(296, 342, 72, 116);
+      sctx.fillStyle = '#52525b';
+      sctx.fillRect(120, 452, 115, 34);
+      sctx.fillRect(278, 452, 115, 34);
+
+      // Colossal Cyber-Plated Torso
+      sctx.fillStyle = '#1c1917';
+      sctx.fillRect(140, 135, 232, 210);
+      sctx.fillStyle = '#292524';
+      sctx.fillRect(152, 148, 208, 185);
+
+      // Giant Glowing Bio-Reactor Core in Chest!
+      const coreGrad = sctx.createRadialGradient(256, 230, 12, 256, 230, 68);
+      coreGrad.addColorStop(0, '#ecfccb');
+      coreGrad.addColorStop(0.3, '#84cc16');
+      coreGrad.addColorStop(0.7, '#15803d');
+      coreGrad.addColorStop(1, '#052e16');
+      sctx.fillStyle = coreGrad;
+      sctx.beginPath();
+      sctx.arc(256, 230, 58, 0, Math.PI * 2);
+      sctx.fill();
+      // Heavy Steel Containment Grille over reactor core
+      sctx.fillStyle = '#18181b';
+      sctx.fillRect(250, 172, 12, 116);
+      sctx.fillRect(198, 224, 116, 12);
+      sctx.strokeStyle = '#facc15';
+      sctx.lineWidth = 6;
+      sctx.strokeRect(196, 170, 120, 120);
+
+      // Massive Heavy Dual Shoulder Plasma Autocannons
+      sctx.fillStyle = '#27272a';
+      sctx.fillRect(52, 115, 96, 108);
+      sctx.fillRect(364, 115, 96, 108);
+      sctx.fillStyle = '#dc2626';
+      sctx.fillRect(64, 175, 48, 120);
+      sctx.fillRect(400, 175, 48, 120);
+      sctx.fillStyle = '#18181b';
+      sctx.fillRect(60, 275, 56, 38);
+      sctx.fillRect(396, 275, 56, 38);
+      sctx.fillStyle = '#38bdf8';
+      sctx.fillRect(72, 298, 32, 12);
+      sctx.fillRect(408, 298, 32, 12);
+
+      // Horned Demonic Cyber-Skull & Spiked Titanium Crown
+      sctx.fillStyle = '#7f1d1d';
+      sctx.fillRect(196, 42, 120, 102);
+      sctx.fillStyle = '#991b1b';
+      sctx.fillRect(206, 52, 100, 82);
+      // Titanium Spiked Crown
+      sctx.fillStyle = '#71717a';
+      for (let k = 0; k < 5; k++) {
+        sctx.beginPath();
+        sctx.moveTo(196 + k * 24, 48);
+        sctx.lineTo(208 + k * 24, 12);
+        sctx.lineTo(220 + k * 24, 48);
+        sctx.closePath();
+        sctx.fill();
+      }
+      // Giant curved horns
+      sctx.fillStyle = '#451a03';
+      sctx.beginPath();
+      sctx.moveTo(196, 75);
+      sctx.lineTo(135, 20);
+      sctx.lineTo(208, 62);
+      sctx.closePath();
+      sctx.fill();
+      sctx.beginPath();
+      sctx.moveTo(316, 75);
+      sctx.lineTo(377, 20);
+      sctx.lineTo(304, 62);
+      sctx.closePath();
+      sctx.fill();
+
+      // Glowing Demonic Yellow/Red Eyes
+      sctx.fillStyle = '#ef4444';
+      sctx.fillRect(220, 82, 24, 14);
+      sctx.fillRect(268, 82, 24, 14);
+      sctx.fillStyle = '#fef08a';
+      sctx.fillRect(224, 85, 14, 8);
+      sctx.fillRect(272, 85, 14, 8);
+
+      // Steel Hydraulics & Titanium Jaw
+      sctx.fillStyle = '#18181b';
+      sctx.fillRect(218, 112, 76, 28);
+      sctx.fillStyle = '#f43f5e';
+      for (let t = 0; t < 6; t++) {
+        sctx.fillRect(224 + t * 11, 114, 5, 10);
+      }
+    }
+
+    const tex = new THREE.CanvasTexture(sc);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.magFilter = THREE.NearestFilter;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.anisotropy = maxAniso;
+    tex.needsUpdate = true;
+    populateAtlasEnemyRow(kind, sc);
+    return track(tex);
+  };
+
   const enemySprites: Record<EnemyType, THREE.CanvasTexture> = {
-    pigcop: makeChromaSpriteTexture(pigCopSpriteUrl, 'green', 384, 512),
-    trooper: makeChromaSpriteTexture(trooperSpriteUrl, 'magenta', 384, 512),
-    octabrain: makeChromaSpriteTexture(octabrainSpriteUrl, 'green', 420, 420),
+    pigcop: makeChromaSpriteTexture('pigcop', pigCopSpriteUrl, 'green', 384, 512),
+    trooper: makeChromaSpriteTexture('trooper', trooperSpriteUrl, 'magenta', 384, 512),
+    octabrain: makeChromaSpriteTexture('octabrain', octabrainSpriteUrl, 'green', 420, 420),
+    enforcer: makeProceduralEnemySprite('enforcer', 384, 512),
+    commander: makeProceduralEnemySprite('commander', 420, 420),
+    sentry: makeProceduralEnemySprite('sentry', 320, 240),
+    boss: makeProceduralEnemySprite('boss', 512, 512),
   };
 
   // 25. Upgrade Wall, Cinema, Cracked-Secret & L.A. Meltdown Skybox with Authentic Generated 1996 Artwork!
@@ -1377,6 +2060,7 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
     bloodFloorDecals,
     bloodWallDecals,
     enemySprites,
+    enemySpriteAtlas,
     skyDome,
     brickBump,
     concreteBump,

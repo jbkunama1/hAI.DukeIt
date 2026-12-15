@@ -41,6 +41,8 @@ const WEAPON_SHORT: Record<WeaponId, string> = {
   pipebomb: 'PIPE',
   freezer: 'FREEZE',
   devastator: 'DEVAST',
+  shrinker: 'SHRINK',
+  tripbomb: 'TRIPBMB',
 };
 
 const WEAPON_GAUGE_TAG: Record<WeaponId, string> = {
@@ -51,6 +53,8 @@ const WEAPON_GAUGE_TAG: Record<WeaponId, string> = {
   pipebomb: 'PIP',
   freezer: 'FRZ',
   devastator: 'DEV',
+  shrinker: 'SHR',
+  tripbomb: 'TRP',
 };
 
 const WEAPON_BAR_COLOR: Record<WeaponId, string> = {
@@ -61,6 +65,8 @@ const WEAPON_BAR_COLOR: Record<WeaponId, string> = {
   pipebomb: '#fbbf24',
   freezer: '#38bdf8',
   devastator: '#a855f7',
+  shrinker: '#10b981',
+  tripbomb: '#f43f5e',
 };
 
 function renderCrosshairGlyph(style: CrosshairStyle): React.ReactNode {
@@ -212,6 +218,47 @@ export const GameHud: React.FC<GameHudProps> = ({
 
   return (
     <div className="pointer-events-none fixed inset-0 z-10 overflow-hidden select-none">
+      {/* Night Vision Goggles Phosphor Green Filter & Scanline Overlay */}
+      {hud.nightVisionActive && (
+        <>
+          <div
+            className="absolute inset-0"
+            style={{
+              backgroundColor: 'rgba(20, 165, 65, 0.20)',
+              mixBlendMode: 'screen',
+              boxShadow: 'inset 0 0 130px 42px rgba(4, 38, 14, 0.78)',
+            }}
+          />
+          <div
+            className="absolute inset-0"
+            style={{
+              backgroundImage:
+                'repeating-linear-gradient(to bottom, rgba(16, 185, 129, 0.08) 0px, rgba(16, 185, 129, 0.08) 1px, transparent 1px, transparent 4px)',
+            }}
+          />
+          <div
+            className="absolute top-16 left-4 px-2.5 py-1 border border-emerald-400/80 text-[10px] font-mono-hud font-black uppercase tracking-widest text-emerald-300"
+            style={{ backgroundColor: 'rgba(4, 24, 10, 0.85)' }}
+          >
+            NVG ONLINE · {hud.nightVisionBattery}%
+          </div>
+        </>
+      )}
+
+      {/* Underwater Submersion Screen Tint (no backdrop-filter over WebGL) */}
+      {hud.headSubmerged && (
+        <div
+          className="absolute inset-0"
+          style={{
+            backgroundColor: 'rgba(10, 72, 128, 0.28)',
+            boxShadow:
+              hud.oxygen <= 25 && !hud.scubaActive
+                ? 'inset 0 0 135px 44px rgba(220, 38, 38, 0.55)'
+                : 'inset 0 0 130px 40px rgba(4, 38, 72, 0.72)',
+          }}
+        />
+      )}
+
       {/* Persistent Environmental Hazard Edge Glow (Toxic Waste / Barrel Fire) */}
       {hud.activeHazard !== 'none' && (
         <div
@@ -360,7 +407,9 @@ export const GameHud: React.FC<GameHudProps> = ({
             style={steelPlateStyle}
           >
             <Music className="w-3.5 h-3.5" />
-            <span className="whitespace-nowrap">{hud.musicEnabled ? 'BGM ON' : 'BGM OFF'}</span>
+            <span className="whitespace-nowrap">
+              {hud.musicEnabled ? (hud.rampageActive ? 'RAMPAGE' : 'SYNTH ON') : 'BGM OFF'}
+            </span>
           </button>
           <button
             type="button"
@@ -386,11 +435,75 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       </div>
 
+      {/* Rampage Kill-Streak Indicator (triggers Heavy Caliber track!) */}
+      {hud.rampageActive && (
+        <div
+          className="absolute top-12 right-3 px-3 py-1.5 border-2 border-red-500 text-right"
+          style={{
+            backgroundColor: 'rgba(26, 8, 8, 0.92)',
+            boxShadow: '0 0 18px rgba(239, 68, 68, 0.45)',
+          }}
+        >
+          <div className="text-[11px] font-mono-hud font-black uppercase tracking-widest text-red-400 whitespace-nowrap">
+            RAMPAGE ×{hud.rampageStreak} · HEAVY CALIBER
+          </div>
+          <div className="mt-1 h-1.5 w-full bg-zinc-900 overflow-hidden">
+            <div
+              className="h-full bg-gradient-to-r from-red-500 to-amber-400 transition-[width] duration-75"
+              style={{ width: `${Math.round(hud.rampageRatio * 100)}%` }}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* Bio-Reactor Overlord Boss Health Bar */}
+      {hud.boss && hud.boss.active && hud.boss.hp > 0 && (
+        <div
+          className="absolute top-[62px] left-1/2 -translate-x-1/2 w-[min(86vw,440px)] px-3 py-1.5 border-2 border-red-600/90"
+          style={{
+            backgroundColor: 'rgba(14, 8, 12, 0.92)',
+            boxShadow: '0 0 22px rgba(239, 68, 68, 0.45), inset 0 1px 0 rgba(254, 202, 202, 0.25)',
+          }}
+        >
+          <div className="flex items-center justify-between gap-2 text-[10px] font-mono-hud font-black uppercase tracking-widest mb-1">
+            <span className="text-red-400">
+              {hud.boss.name}
+            </span>
+            <span className="text-amber-300">
+              PHASE {hud.boss.phase === 3 ? 'III · BERSERK' : hud.boss.phase === 2 ? 'II · OVERDRIVE' : 'I'} · {hud.boss.hp}/{hud.boss.maxHp}
+            </span>
+          </div>
+          <div className="relative h-2.5 w-full bg-[#180c10] border border-red-900 overflow-hidden">
+            <div
+              className="h-full transition-[width] duration-75"
+              style={{
+                width: `${Math.max(0, Math.min(100, (hud.boss.hp / Math.max(1, hud.boss.maxHp)) * 100))}%`,
+                background:
+                  hud.boss.phase === 3
+                    ? 'linear-gradient(90deg, #dc2626, #f97316)'
+                    : hud.boss.phase === 2
+                      ? 'linear-gradient(90deg, #b91c1c, #facc15)'
+                      : 'linear-gradient(90deg, #991b1b, #10b981)',
+              }}
+            />
+            <div
+              className="pointer-events-none absolute inset-0"
+              style={{
+                backgroundImage:
+                  'repeating-linear-gradient(to right, transparent 0px, transparent 18px, rgba(0,0,0,0.45) 18px, rgba(0,0,0,0.45) 20px)',
+              }}
+            />
+          </div>
+        </div>
+      )}
+
       {/* Iconic 1996 "A SECRET PLACE!" Banner */}
       {hud.secretBanner && (
         <div
           key={hud.secretBannerKey}
-          className="absolute top-20 left-1/2 -translate-x-1/2 px-6 py-2 border-2 border-amber-400 text-center whitespace-nowrap"
+          className={`absolute left-1/2 -translate-x-1/2 px-6 py-2 border-2 border-amber-400 text-center whitespace-nowrap ${
+            hud.boss && hud.boss.active && hud.boss.hp > 0 ? 'top-[122px]' : 'top-20'
+          }`}
           style={{
             backgroundColor: 'rgba(18, 12, 6, 0.94)',
             boxShadow: '0 4px 16px rgba(0,0,0,0.85)',
@@ -409,7 +522,9 @@ export const GameHud: React.FC<GameHudProps> = ({
       {hud.toastMessage && !hud.secretBanner && (
         <div
           key={hud.toastKey}
-          className="absolute top-16 left-1/2 -translate-x-1/2 px-4 py-1 text-sm font-mono-hud font-bold uppercase tracking-wider text-amber-300 text-center whitespace-nowrap"
+          className={`absolute left-1/2 -translate-x-1/2 px-4 py-1 text-sm font-mono-hud font-bold uppercase tracking-wider text-amber-300 text-center whitespace-nowrap ${
+            hud.boss && hud.boss.active && hud.boss.hp > 0 ? 'top-[116px]' : 'top-16'
+          }`}
           style={{
             textShadow: '2px 2px 0 #000, -1px -1px 0 #000, 1px -1px 0 #000, -1px 1px 0 #000',
           }}
@@ -482,7 +597,76 @@ export const GameHud: React.FC<GameHudProps> = ({
             {hud.interactPrompt}
           </div>
         )}
-        {hud.crouching && (
+        {hud.holoDecoyRemaining > 0 && (
+          <div
+            className="px-3 py-0.5 border border-cyan-400/80 text-[11px] font-mono-hud font-extrabold uppercase tracking-widest text-cyan-300 whitespace-nowrap"
+            style={{ backgroundColor: 'rgba(8, 24, 34, 0.88)' }}
+          >
+            HOLO-DECOY ACTIVE · {Math.ceil(hud.holoDecoyRemaining)}S
+          </div>
+        )}
+        {(hud.headSubmerged || hud.underwater || hud.oxygen < 100) && (
+          <div
+            className={`w-[248px] px-3 py-1.5 border-2 ${
+              hud.oxygen <= 25 && !hud.scubaActive
+                ? 'border-red-500'
+                : hud.scubaActive
+                  ? 'border-cyan-400'
+                  : 'border-sky-400/90'
+            }`}
+            style={{
+              backgroundColor: 'rgba(6, 18, 30, 0.92)',
+              boxShadow: '0 0 14px rgba(56, 189, 248, 0.32)',
+            }}
+          >
+            <div className="flex items-center justify-between text-[10px] font-mono-hud font-black uppercase tracking-widest mb-1">
+              <span
+                className={
+                  hud.oxygen <= 25 && !hud.scubaActive
+                    ? 'text-red-400'
+                    : hud.scubaActive
+                      ? 'text-cyan-300'
+                      : 'text-sky-300'
+                }
+              >
+                {hud.scubaActive && hud.headSubmerged
+                  ? `SCUBA O2 · ${hud.scubaCharge}%`
+                  : hud.oxygen <= 25
+                    ? 'CRITICAL LOW O2!'
+                    : 'OXYGEN'}
+              </span>
+              <span className="text-zinc-200">
+                {hud.scubaActive && hud.headSubmerged ? 'AIR SUPPLY' : `${hud.oxygen}%`}
+              </span>
+            </div>
+            <div className="h-2 w-full bg-[#09131f] border border-sky-900 overflow-hidden">
+              <div
+                className="h-full origin-left transition-transform duration-75"
+                style={{
+                  transform: `scaleX(${Math.max(
+                    0,
+                    Math.min(
+                      1,
+                      (hud.scubaActive && hud.headSubmerged ? hud.scubaCharge : hud.oxygen) / 100,
+                    ),
+                  )})`,
+                  backgroundColor:
+                    hud.oxygen <= 25 && !hud.scubaActive
+                      ? '#ef4444'
+                      : hud.scubaActive
+                        ? '#22d3ee'
+                        : '#38bdf8',
+                }}
+              />
+            </div>
+            {hud.underwater && (
+              <div className="mt-1 text-[9px] font-mono-hud font-bold uppercase tracking-wider text-sky-200/80 text-center">
+                [SPACE] SWIM UP · [CTRL] DIVE DOWN
+              </div>
+            )}
+          </div>
+        )}
+        {hud.crouching && !hud.underwater && (
           <div
             className="px-3 py-0.5 border border-cyan-400/80 text-[11px] font-mono-hud font-extrabold uppercase tracking-widest text-cyan-300 whitespace-nowrap"
             style={{ backgroundColor: 'rgba(8, 22, 30, 0.88)' }}
@@ -495,7 +679,7 @@ export const GameHud: React.FC<GameHudProps> = ({
             className="px-3 py-1 border border-zinc-600 text-[11px] font-mono-hud text-zinc-200 whitespace-nowrap"
             style={{ backgroundColor: 'rgba(10, 12, 16, 0.85)' }}
           >
-            CLICK SCENE FOR MOUSE AIM · WASD MOVE · CTRL/C CROUCH · TAB MAP · 1-7 WEAPONS · X CROSSHAIR · F BOOT · SPACE JUMP
+            CLICK SCENE AIM · WASD MOVE · [ / ] ITEM · ENTER/G USE · E INTERACT · TAB MAP · 1-9 WEAPONS · F BOOT · SPACE JUMP
           </div>
         )}
       </div>
@@ -584,10 +768,10 @@ export const GameHud: React.FC<GameHudProps> = ({
             </span>
           </div>
 
-          {/* 4. VISUAL AMMO GAUGE — GRAPHICAL RESERVE BARS FOR ALL 7 WEAPON TYPES */}
+          {/* 4. VISUAL AMMO GAUGE — GRAPHICAL RESERVE BARS FOR ALL 9 WEAPON TYPES */}
           <div className="hidden md:flex flex-col items-center shrink-0">
             <div
-              className="h-[44px] px-2 py-1 border border-[#191d24] flex items-end gap-1.5"
+              className="h-[44px] px-1.5 py-1 border border-[#191d24] flex items-end gap-1"
               style={wellStyle}
               aria-label="Weapon Ammo Reserves Gauge"
             >
@@ -616,7 +800,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                         ? `${def.slot}: ${def.name} (${def.infiniteAmmo ? 'INF' : `${count}/${def.maxAmmo}`})`
                         : `${def.slot}: ${def.name} (Locked)`
                     }
-                    className={`w-[36px] flex flex-col items-center px-0.5 py-0.5 border ${
+                    className={`w-[30px] flex flex-col items-center px-0.5 py-0.5 border ${
                       active
                         ? 'border-amber-400 bg-amber-500/12'
                         : owned
@@ -685,23 +869,90 @@ export const GameHud: React.FC<GameHudProps> = ({
             </span>
           </div>
 
-          {/* 5. JETPACK FUEL GAUGE */}
+          {/* 5. ACTIVE INVENTORY ITEM SLOT ([ / ] CYCLE · ENTER / G USE) */}
+          {(() => {
+            const activeEntry =
+              hud.inventoryItems.find((it) => it.id === hud.activeItem) ?? hud.inventoryItems[0];
+            const ratio = activeEntry
+              ? Math.max(0, Math.min(1, activeEntry.charge / Math.max(1, activeEntry.maxCharge)))
+              : 0;
+            const chargeLabel = !activeEntry
+              ? '--'
+              : activeEntry.isCount
+                ? `×${activeEntry.charge}`
+                : `${activeEntry.charge}%`;
+            const isOn = Boolean(activeEntry?.active);
+            const barColor =
+              activeEntry?.id === 'night_vision'
+                ? '#4ade80'
+                : activeEntry?.id === 'holo_decoy'
+                  ? '#22d3ee'
+                  : activeEntry?.id === 'scuba'
+                    ? '#38bdf8'
+                    : activeEntry?.id === 'medkit'
+                      ? '#10b981'
+                      : '#f59e0b';
+            return (
+              <div className="flex flex-col items-center shrink-0">
+                <div
+                  className={`w-[104px] sm:w-[118px] h-[42px] px-2 border flex flex-col justify-center gap-1 ${
+                    isOn ? 'border-emerald-400' : 'border-[#191d24]'
+                  }`}
+                  style={wellStyle}
+                  title="Inventory Item: [ / ] to cycle · Enter or G to activate"
+                >
+                  <div className="flex items-center justify-between gap-1 text-[10px] font-mono-hud font-black leading-none">
+                    <span style={{ color: barColor }}>
+                      {activeEntry?.shortTag ?? 'ITEM'}
+                    </span>
+                    <span className={isOn ? 'text-emerald-300' : 'text-zinc-200'}>
+                      {isOn ? `ON ${chargeLabel}` : chargeLabel}
+                    </span>
+                  </div>
+                  <div className="w-full h-2 bg-[#191b22] border border-[#2f3542] p-[1px]">
+                    <div
+                      className="h-full origin-left"
+                      style={{
+                        transform: `scaleX(${ratio})`,
+                        backgroundColor: barColor,
+                      }}
+                    />
+                  </div>
+                </div>
+                <span className="mt-0.5 text-[9px] font-mono-hud font-extrabold tracking-[0.1em] text-[#d4dbe6] uppercase whitespace-nowrap">
+                  [ / ] ITEM · ENT/G
+                </span>
+              </div>
+            );
+          })()}
+
+          {/* 6. JETPACK FUEL GAUGE */}
           <div className="flex flex-col items-center shrink-0">
             <div
-              className="w-[82px] sm:w-[96px] h-[42px] px-2 border border-[#191d24] flex flex-col items-center justify-center gap-1"
+              className={`w-[74px] sm:w-[84px] h-[42px] px-2 border flex flex-col items-center justify-center gap-1 ${
+                hud.jetpackArmed ? 'border-amber-400' : 'border-[#191d24]'
+              }`}
               style={wellStyle}
             >
               <span
-                className={`font-mono-hud text-sm font-black leading-none ${
-                  hud.jetpackActive ? 'text-emerald-400' : 'text-amber-300'
+                className={`font-mono-hud text-xs font-black leading-none ${
+                  hud.jetpackActive
+                    ? 'text-emerald-400'
+                    : hud.jetpackArmed
+                      ? 'text-amber-300'
+                      : 'text-zinc-400'
                 }`}
               >
-                {hud.jetpackFuel}%
+                {hud.jetpackArmed ? `${hud.jetpackFuel}% ON` : `${hud.jetpackFuel}%`}
               </span>
               <div className="w-full h-2.5 bg-[#191b22] border border-[#2f3542] p-[1px]">
                 <div
                   className={`h-full origin-left ${
-                    hud.jetpackActive ? 'bg-emerald-400' : 'bg-amber-500'
+                    hud.jetpackActive
+                      ? 'bg-emerald-400'
+                      : hud.jetpackArmed
+                        ? 'bg-amber-400'
+                        : 'bg-zinc-500'
                   }`}
                   style={{
                     transform: `scaleX(${Math.max(0, Math.min(1, hud.jetpackFuel / 100))})`,

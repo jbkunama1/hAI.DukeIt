@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { AABBCollider, FloorZone, PickupType } from './types';
 import { ProceduralTextureSet } from './textures';
 import {
+  createFireHydrantModel,
   createGooseneckLampModel,
   createRooftopVentPipeModel,
   createWaterTowerModel,
@@ -10,11 +11,22 @@ import { DynamicNeonLightMapSystem } from './dynamicLightmap';
 import { HazardSpawnDef } from './hazardZones';
 import {
   disposeLevelResources,
-  InteractivePropEntity,
   LevelData,
   SecretPanelEntity,
   SecretUnlockMode,
 } from './level';
+import {
+  createCameraTerminalProp,
+  createColaMachineProp,
+  createDestructibleProp,
+  createLightSwitchProp,
+  createMirrorProp,
+  createWaterSourceProp,
+  DestructiblePropEntity,
+  InteractivePropEntity,
+} from './interactables';
+import type { MovingPlatformEntity } from './platforms';
+import type { WaterZoneDef } from './waterZones';
 
 export function buildMetroBioLevel(textures: ProceduralTextureSet): LevelData {
   const levelGroup = new THREE.Group();
@@ -24,6 +36,8 @@ export function buildMetroBioLevel(textures: ProceduralTextureSet): LevelData {
   const policeLights: THREE.PointLight[] = [];
   const secrets: SecretPanelEntity[] = [];
   const interactiveProps: InteractivePropEntity[] = [];
+  const destructibles: DestructiblePropEntity[] = [];
+  const platforms: MovingPlatformEntity[] = [];
   const neonLightMaps = new DynamicNeonLightMapSystem();
 
   const addBox = (
@@ -179,19 +193,50 @@ export function buildMetroBioLevel(textures: ProceduralTextureSet): LevelData {
   };
 
   // =========================================================================
-  // 1. BASE CONCOURSE FLOOR (76x76 aligned to DynamicNeonLightMapSystem)
+  // 1. BASE CONCOURSE FLOOR (76x76 split cleanly around Central Drainage Canal)
   // =========================================================================
-  const groundGeo = new THREE.PlaneGeometry(76, 76);
-  groundGeo.setAttribute('uv1', groundGeo.attributes.uv);
-  const ground = new THREE.Mesh(groundGeo, floorMat);
-  ground.rotation.x = -Math.PI / 2;
-  ground.receiveShadow = true;
-  levelGroup.add(ground);
+  const addWorldGroundSlab = (minX: number, maxX: number, minZ: number, maxZ: number) => {
+    const w = maxX - minX;
+    const d = maxZ - minZ;
+    const cx = (minX + maxX) * 0.5;
+    const cz = (minZ + maxZ) * 0.5;
+    const geo = new THREE.PlaneGeometry(w, d);
+    // Align UVs & uv1 identically to the full 76x76 [-38..38] lightmap grid
+    const posAttr = geo.attributes.position;
+    const uvAttr = geo.attributes.uv;
+    const uv1Array = new Float32Array(posAttr.count * 2);
+    for (let i = 0; i < posAttr.count; i++) {
+      const lx = posAttr.getX(i);
+      const ly = posAttr.getY(i);
+      const wx = cx + lx;
+      const wz = cz - ly; // Plane rotates -PI/2 around X, so local +Y maps to -Z
+      const u = (wx + 38) / 76;
+      const v = 1 - (wz + 38) / 76;
+      uvAttr.setXY(i, u, v);
+      uv1Array[i * 2] = u;
+      uv1Array[i * 2 + 1] = v;
+    }
+    uvAttr.needsUpdate = true;
+    geo.setAttribute('uv1', new THREE.BufferAttribute(uv1Array, 2));
+    const slab = new THREE.Mesh(geo, floorMat);
+    slab.rotation.x = -Math.PI / 2;
+    slab.position.set(cx, 0, cz);
+    slab.receiveShadow = true;
+    levelGroup.add(slab);
+  };
 
-  // Outer Retaining Walls (x: -28..28, z: -28..28)
+  // Canal cutout spans x: -4.8..8.8, z: -2.8..3.8
+  addWorldGroundSlab(-38, -4.8, -38, 38);
+  addWorldGroundSlab(8.8, 38, -38, 38);
+  addWorldGroundSlab(-4.8, 8.8, -38, -2.8);
+  addWorldGroundSlab(-4.8, 8.8, 3.8, 38);
+
+  // Outer Retaining Walls (x: -28..28, z: -28..28, with North Bio-Reactor Arena protruding to z=-36.5)
   addBox(1.0, 8.0, 57, -28.0, 4.0, 0, brickMat, true);
   addBox(1.0, 8.0, 57, 28.0, 4.0, 0, brickMat, true);
-  addBox(57, 8.0, 1.0, 0, 4.0, -28.0, brickMat, true);
+  addBox(16.9, 8.0, 1.0, -20.05, 4.0, -28.0, brickMat, true);
+  addBox(14.9, 8.0, 1.0, 21.05, 4.0, -28.0, brickMat, true);
+  addBox(27.0, 8.0, 1.0, 1.0, 4.0, -36.5, reactorWallMat, true);
   addBox(57, 8.0, 1.0, 0, 4.0, 28.0, brickMat, true);
 
   // Overhead industrial steel ceiling trusses spanning the central foundry trench
@@ -236,81 +281,372 @@ export function buildMetroBioLevel(textures: ProceduralTextureSet): LevelData {
   levelGroup.add(platLight);
 
   // =========================================================================
-  // 3. PARKED 90s ARMORED METRO SUBWAY CAR (West Track, x: -22.6..-17.4, z: -13.5..1.5)
+  // 3. SCHEDULED MOVING 90s ARMORED METRO SUBWAY CAR (West Track, x: -22.6..-17.4)
   // =========================================================================
-  // Recessed steel rails extending into North tunnel
-  addBox(0.18, 0.12, 22.0, -21.2, 0.06, -4.5, steelMat, false);
-  addBox(0.18, 0.12, 22.0, -18.8, 0.06, -4.5, steelMat, false);
-  for (let rz = -14.5; rz <= 5.5; rz += 1.4) {
+  // Recessed steel rails extending from South Station all the way through North Tunnel Depot
+  addBox(0.18, 0.12, 33.0, -21.2, 0.06, -10.5, steelMat, false);
+  addBox(0.18, 0.12, 33.0, -18.8, 0.06, -10.5, steelMat, false);
+  for (let rz = -26.5; rz <= 5.5; rz += 1.4) {
     addBox(3.4, 0.06, 0.25, -20.0, 0.03, rz, darkMetalMat, false);
   }
 
-  // Subway car floor deck (y = 0.45 <= 0.65 step clearance so player walks right in!)
-  addBox(5.2, 0.45, 15.0, -20.0, 0.225, -6.0, steelMat, true);
-  floorZones.push({ minX: -22.6, maxX: -17.4, minZ: -13.5, maxZ: 1.5, y: 0.45 });
+  const metroGlassMat = new THREE.MeshPhysicalMaterial({
+    color: 0x7dd3fc,
+    roughness: 0.12,
+    metalness: 0.2,
+    transparent: true,
+    opacity: 0.44,
+    depthWrite: false,
+  });
 
-  // Subway car shell walls (East wall open at z: -7.5..-2.5 for boarding; West hull has low crawl-hatch at z = -6.0!)
-  addBox(0.35, 2.9, 6.4, -22.42, 1.9, -10.3, subwayRedMat, true); // West hull (North)
-  addBox(0.35, 2.9, 6.4, -22.42, 1.9, -1.7, subwayRedMat, true); // West hull (South)
-  addBox(0.35, 1.57, 2.2, -22.42, 2.565, -6.0, subwayRedMat, true, true, 'crawl_lintel'); // West crawl-hatch lintel
-  addBox(1.4, 0.2, 2.2, -22.42, 1.88, -6.0, steelMat, true, true, 'crawl_lintel'); // Hatch ceiling (minY=1.78: block stand, pass crouch)
-  addBox(1.4, 1.35, 0.14, -22.42, 1.12, -7.05, darkMetalMat, false);
-  addBox(1.4, 1.35, 0.14, -22.42, 1.12, -4.95, darkMetalMat, false);
-  addBox(0.14, 0.1, 2.2, -23.1, 1.78, -6.0, hazardStripeMat, false, false);
-  addBox(0.14, 0.1, 2.2, -21.74, 1.78, -6.0, hazardStripeMat, false, false);
-  const trainHatchLight = new THREE.PointLight(0xf59e0b, 4.5, 6.5, 1.6);
-  trainHatchLight.position.set(-22.42, 1.56, -6.0);
-  levelGroup.add(trainHatchLight);
-  addBox(5.2, 2.9, 0.35, -20.0, 1.9, -13.32, subwayRedMat, true); // North bulkhead
-  addBox(5.2, 2.9, 0.35, -20.0, 1.9, 1.32, subwayRedMat, true); // South bulkhead
-  addBox(0.35, 2.9, 4.0, -17.58, 1.9, -0.5, subwayRedMat, true); // East-South panel
-  addBox(0.35, 2.9, 6.0, -17.58, 1.9, -10.5, subwayRedMat, true); // East-North panel
-  addBox(0.35, 0.75, 5.0, -17.58, 2.98, -5.0, subwayRedMat, false); // Doorway lintel
-  addBox(5.4, 0.35, 15.2, -20.0, 3.52, -6.0, darkMetalMat, true); // Walkable train roof (jetpack)
-  floorZones.push({ minX: -22.7, maxX: -17.3, minZ: -13.6, maxZ: 1.6, y: 3.7 });
+  // Animated Armored Metro Car (cycles between South Station z=-0.3 and North Depot z=-20.8)
+  {
+    const trainX = -20.0;
+    const trainY = 0.45;
+    const trainStartZ = -0.3;
+    const trainEndZ = -20.8;
+    const halfW = 2.6;
+    const halfD = 5.6;
 
-  // Glowing subway interior strip lights & seats
-  const trainLight = new THREE.PointLight(0x38bdf8, 12, 16, 1.4);
-  trainLight.position.set(-20.0, 3.0, -6.0);
-  levelGroup.add(trainLight);
-  const stripMat = new THREE.MeshBasicMaterial({ color: 0xe0f2fe });
-  addBox(0.35, 0.08, 11.0, -20.0, 3.3, -6.0, stripMat, false, false);
-  // Subway side benches
-  addBox(0.65, 0.45, 5.0, -21.85, 0.68, -10.0, hazardStripeMat, false);
-  addBox(0.65, 0.45, 5.0, -21.85, 0.68, -2.0, hazardStripeMat, false);
+    const trainGroup = new THREE.Group();
+    trainGroup.position.set(trainX, trainY, trainStartZ);
+    levelGroup.add(trainGroup);
 
-  // SECRET #1 — Subway Conductor Cache ('push' panel at North tunnel wall z = -15.5)
-  addBox(5.5, 7.0, 0.8, -24.75, 3.5, -15.5, brickMat, true);
-  addBox(3.5, 7.0, 0.8, -17.25, 3.5, -15.5, brickMat, true);
-  addBox(3.0, 3.4, 0.8, -20.5, 5.3, -15.5, brickMat, false);
+    const addTrainMesh = (
+      w: number,
+      h: number,
+      d: number,
+      lx: number,
+      ly: number,
+      lz: number,
+      mat: THREE.Material,
+      castShadow = true,
+    ): THREE.Mesh => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+      m.position.set(lx, ly, lz);
+      m.castShadow = castShadow;
+      m.receiveShadow = true;
+      trainGroup.add(m);
+      return m;
+    };
+
+    const extraColliders: AABBCollider[] = [];
+    const extraFloorZones: FloorZone[] = [];
+    const pushTrainCol = (
+      minX: number,
+      maxX: number,
+      minY: number,
+      maxY: number,
+      minZ: number,
+      maxZ: number,
+      tag = 'train:l2_subway_train',
+    ) => {
+      const col: AABBCollider = { minX, maxX, minY, maxY, minZ, maxZ, tag };
+      colliders.push(col);
+      extraColliders.push(col);
+      return col;
+    };
+
+    // Floor Deck (y=0..0.45)
+    addTrainMesh(5.2, 0.45, 11.2, 0, -0.225, 0, steelMat, true);
+    const deckCollider: AABBCollider = {
+      minX: trainX - halfW,
+      maxX: trainX + halfW,
+      minY: 0,
+      maxY: trainY,
+      minZ: trainStartZ - halfD,
+      maxZ: trainStartZ + halfD,
+      tag: 'train:l2_subway_train',
+    };
+    colliders.push(deckCollider);
+    const deckFloorZone: FloorZone = {
+      minX: trainX - halfW,
+      maxX: trainX + halfW,
+      minZ: trainStartZ - halfD,
+      maxZ: trainStartZ + halfD,
+      y: trainY,
+    };
+    floorZones.push(deckFloorZone);
+
+    // West Hull (split around center crawl/depot exit hatch z_local: -1.1..+1.1)
+    addTrainMesh(0.35, 2.9, 4.5, -2.42, 1.45, -3.35, subwayRedMat, true);
+    pushTrainCol(-22.6, -22.24, 0.45, 3.35, trainStartZ - 5.6, trainStartZ - 1.1);
+    addTrainMesh(0.35, 2.9, 4.5, -2.42, 1.45, 3.35, subwayRedMat, true);
+    pushTrainCol(-22.6, -22.24, 0.45, 3.35, trainStartZ + 1.1, trainStartZ + 5.6);
+
+    // West crawl-hatch lintel & ceiling (blocks standing, crouch passes cleanly onto North Depot!)
+    addTrainMesh(0.35, 1.57, 2.2, -2.42, 2.115, 0, subwayRedMat, true);
+    pushTrainCol(-22.6, -22.24, 1.78, 3.35, trainStartZ - 1.1, trainStartZ + 1.1, 'crawl_lintel');
+    addTrainMesh(1.4, 0.2, 2.2, -2.42, 1.43, 0, steelMat, true);
+    pushTrainCol(-23.12, -21.72, 1.78, 1.98, trainStartZ - 1.1, trainStartZ + 1.1, 'crawl_lintel');
+    addTrainMesh(1.4, 1.35, 0.14, -2.42, 0.67, -1.05, darkMetalMat, false);
+    addTrainMesh(1.4, 1.35, 0.14, -2.42, 0.67, 1.05, darkMetalMat, false);
+    addTrainMesh(0.14, 0.1, 2.2, -3.1, 1.33, 0, hazardStripeMat, false);
+    addTrainMesh(0.14, 0.1, 2.2, -1.74, 1.33, 0, hazardStripeMat, false);
+
+    // North & South Bulkheads
+    addTrainMesh(5.2, 2.9, 0.35, 0, 1.45, -5.42, subwayRedMat, true);
+    pushTrainCol(-22.6, -17.4, 0.45, 3.35, trainStartZ - 5.6, trainStartZ - 5.24);
+    addTrainMesh(5.2, 2.9, 0.35, 0, 1.45, 5.42, subwayRedMat, true);
+    pushTrainCol(-22.6, -17.4, 0.45, 3.35, trainStartZ + 5.24, trainStartZ + 5.6);
+
+    // East Hull (4.4m boarding doorway at z_local: -2.2..+2.2)
+    addTrainMesh(0.35, 2.9, 3.4, 2.42, 1.45, -3.9, subwayRedMat, true);
+    pushTrainCol(-17.76, -17.4, 0.45, 3.35, trainStartZ - 5.6, trainStartZ - 2.2);
+    addTrainMesh(0.35, 2.9, 3.4, 2.42, 1.45, 3.9, subwayRedMat, true);
+    pushTrainCol(-17.76, -17.4, 0.45, 3.35, trainStartZ + 2.2, trainStartZ + 5.6);
+    addTrainMesh(0.35, 0.75, 4.4, 2.42, 2.525, 0, subwayRedMat, false);
+
+    // Destructible armored glass pane in boarding doorway (moves with the train!)
+    const trainDoorGlass = addTrainMesh(0.14, 2.15, 4.4, 2.42, 1.08, 0, metroGlassMat, false);
+    const trainDoorGlassCol = pushTrainCol(
+      -17.65,
+      -17.51,
+      0.45,
+      2.6,
+      trainStartZ - 2.2,
+      trainStartZ + 2.2,
+      'destructible:l2_train_glass',
+    );
+    const trainGlassProp = createDestructibleProp({
+      id: 'l2_train_glass',
+      kind: 'glass',
+      bounds: trainDoorGlassCol,
+      collider: trainDoorGlassCol,
+      hp: 15,
+      meshes: [trainDoorGlass],
+    });
+    destructibles.push(trainGlassProp);
+
+    // Walkable Train Roof (y=3.7)
+    addTrainMesh(5.4, 0.35, 11.4, 0, 3.075, 0, darkMetalMat, true);
+    pushTrainCol(-22.7, -17.3, 3.35, 3.7, trainStartZ - 5.7, trainStartZ + 5.7);
+    const roofZone: FloorZone = {
+      minX: trainX - 2.7,
+      maxX: trainX + 2.7,
+      minZ: trainStartZ - 5.7,
+      maxZ: trainStartZ + 5.7,
+      y: 3.7,
+    };
+    floorZones.push(roofZone);
+    extraFloorZones.push(roofZone);
+
+    // Interior lights, seats, headlights & roof warning strobe
+    const trainLight = new THREE.PointLight(0x38bdf8, 12, 15, 1.4);
+    trainLight.position.set(0, 2.55, 0);
+    trainGroup.add(trainLight);
+    const stripMat = new THREE.MeshBasicMaterial({ color: 0xe0f2fe });
+    addTrainMesh(0.35, 0.08, 8.6, 0, 2.85, 0, stripMat, false);
+    addTrainMesh(0.65, 0.45, 3.4, -1.85, 0.225, -3.2, hazardStripeMat, false);
+    addTrainMesh(0.65, 0.45, 3.4, -1.85, 0.225, 3.2, hazardStripeMat, false);
+
+    const lampLensMat = new THREE.MeshBasicMaterial({ color: 0xfef08a });
+    addTrainMesh(0.55, 0.32, 0.12, -1.4, 0.85, -5.62, lampLensMat, false);
+    addTrainMesh(0.55, 0.32, 0.12, 1.4, 0.85, -5.62, lampLensMat, false);
+    addTrainMesh(0.55, 0.32, 0.12, -1.4, 0.85, 5.62, lampLensMat, false);
+    addTrainMesh(0.55, 0.32, 0.12, 1.4, 0.85, 5.62, lampLensMat, false);
+
+    const headlightFront = new THREE.PointLight(0xfef08a, 7, 18, 1.4);
+    headlightFront.position.set(0, 1.4, -6.2);
+    const headlightRear = new THREE.PointLight(0xfef08a, 7, 18, 1.4);
+    headlightRear.position.set(0, 1.4, 6.2);
+    trainGroup.add(headlightFront, headlightRear);
+
+    const trainWarnMat = new THREE.MeshBasicMaterial({ color: 0x22c55e });
+    addTrainMesh(0.45, 0.26, 0.45, 0, 3.38, -4.6, trainWarnMat, false);
+    addTrainMesh(0.45, 0.26, 0.45, 0, 3.38, 4.6, trainWarnMat, false);
+    const trainBeacon = new THREE.PointLight(0xf59e0b, 1.5, 14, 1.5);
+    trainBeacon.position.set(0, 3.85, 0);
+    trainGroup.add(trainBeacon);
+
+    // Tunnel Portal & Station Warning Beacons
+    const portalBeacon = new THREE.PointLight(0xf59e0b, 2.0, 13, 1.4);
+    portalBeacon.position.set(-17.4, 4.7, -14.8);
+    const portalBulb = new THREE.Mesh(new THREE.BoxGeometry(0.35, 0.35, 0.35), trainWarnMat);
+    portalBulb.position.set(-17.4, 4.7, -15.05);
+    const stationBulb = portalBulb.clone();
+    stationBulb.position.set(-14.2, 4.2, 5.8);
+    levelGroup.add(portalBeacon, portalBulb, stationBulb);
+
+    platforms.push({
+      id: 'l2_subway_train',
+      label: 'Metro Express Train',
+      trigger: 'interval',
+      state: 'idle_start',
+      startX: trainX,
+      startY: trainY,
+      startZ: trainStartZ,
+      endX: trainX,
+      endY: trainY,
+      endZ: trainEndZ,
+      x: trainX,
+      y: trainY,
+      z: trainStartZ,
+      prevX: trainX,
+      prevY: trainY,
+      prevZ: trainStartZ,
+      dx: 0,
+      dy: 0,
+      dz: 0,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      speed: 6.4,
+      waitDuration: 4.2,
+      waitTimer: 2.8,
+      warningDuration: 2.1,
+      warningTimer: 0,
+      halfW,
+      halfD,
+      thickness: 0.45,
+      deckCollider,
+      deckFloorZone,
+      meshGroup: trainGroup,
+      extraColliders,
+      extraFloorZones,
+      extraDestructibles: [trainGlassProp],
+      callSwitches: [],
+      indicatorMats: [trainWarnMat],
+      beaconLights: [trainBeacon, portalBeacon],
+      headlightFront,
+      headlightRear,
+      isTrain: true,
+      bumperHalfW: 2.65,
+      bumperHalfD: 5.7,
+      bumperMinY: 0.1,
+      bumperMaxY: 3.45,
+    });
+  }
+
+  // Open North Tunnel Portal Archway at z = -15.5 (height >= 5.8 clears train roof cleanly!)
+  addBox(4.8, 7.0, 0.8, -25.6, 3.5, -15.5, brickMat, true);
+  addBox(1.05, 7.0, 0.8, -16.425, 3.5, -15.5, brickMat, true);
+  addBox(6.25, 1.8, 0.8, -20.075, 6.7, -15.5, brickMat, true);
+
+  // North Tunnel Depot Walls & Roof (z: -27.5..-15.5, East tunnel wall separates from Cryo Secret)
+  addBox(0.7, 7.0, 12.0, -16.6, 3.5, -21.5, brickMat, true);
+  addBox(11.4, 0.4, 12.2, -22.2, 7.4, -21.5, darkMetalMat, false, false);
+
+  // North Depot West Boarding Curb (y = 0.45 flush with train deck!)
+  addBox(1.7, 0.45, 10.8, -23.55, 0.225, -21.4, concreteMat, true);
+  floorZones.push({ minX: -24.5, maxX: -22.6, minZ: -26.8, maxZ: -16.0, y: 0.45 });
+  const depotLight = new THREE.PointLight(0xf59e0b, 10, 14, 1.4);
+  depotLight.position.set(-20.5, 5.2, -21.0);
+  levelGroup.add(depotLight);
+
+  // SECRET #1 — Subway Conductor Cache behind North Depot West Wall (x = -24.4)
+  addBox(0.6, 7.0, 5.2, -24.4, 3.5, -24.9, brickMat, true);
+  addBox(0.6, 7.0, 3.8, -24.4, 3.5, -17.4, brickMat, true);
+  addBox(0.6, 3.4, 3.0, -24.4, 5.3, -20.8, brickMat, false);
   registerSecret(
     'subway_cab',
     'Subway Conductor Cache',
     'push',
-    3.0,
-    3.6,
     0.45,
-    -20.5,
-    1.8,
-    -15.5,
+    3.6,
+    3.0,
+    -24.4,
+    2.25,
+    -20.8,
     secretPanelMat,
     '[E] Open Subway Conductor Maintenance Hatch',
-    { minX: -25.0, maxX: -16.0, minY: -0.2, maxY: 4.2, minZ: -24.0, maxZ: -16.0 },
+    { minX: -27.6, maxX: -24.5, minY: 0, maxY: 4.5, minZ: -24.5, maxZ: -17.5 },
     9999,
   );
-  // Secret #1 Enclosed Room (x: -25..-16, z: -24.5..-15.5)
-  addBox(0.7, 7.0, 9.0, -25.2, 3.5, -20.0, brickMat, true);
-  addBox(0.7, 7.0, 9.0, -15.9, 3.5, -20.0, brickMat, true);
-  addBox(9.8, 7.0, 0.7, -20.5, 3.5, -24.5, brickMat, true);
-  addBox(9.8, 0.4, 9.2, -20.5, 5.2, -20.0, darkMetalMat, false, false);
-  const sec1Light = new THREE.PointLight(0xf59e0b, 12, 12, 1.4);
-  sec1Light.position.set(-20.5, 3.6, -20.0);
+  // Secret #1 Enclosed Room (x: -27.6..-24.4, z: -24.5..-17.5, floor y = 0.45)
+  addBox(3.2, 0.45, 7.2, -26.0, 0.225, -21.0, concreteMat, true);
+  floorZones.push({ minX: -27.6, maxX: -24.2, minZ: -24.5, maxZ: -17.5, y: 0.45 });
+  addBox(3.4, 7.0, 0.6, -26.0, 3.5, -24.5, brickMat, true);
+  addBox(3.4, 7.0, 0.6, -26.0, 3.5, -17.5, brickMat, true);
+  addBox(3.6, 0.4, 7.2, -26.0, 5.2, -21.0, darkMetalMat, false, false);
+  const sec1Light = new THREE.PointLight(0xf59e0b, 12, 11, 1.4);
+  sec1Light.position.set(-26.0, 3.6, -20.8);
   levelGroup.add(sec1Light);
 
   // =========================================================================
-  // 4. CENTRAL TOXIC CANAL & ELEVATED STEEL CATWALKS (y = 2.4, walk under & over!)
+  // 4. SUBMERGED METRO DRAINAGE CANAL & ELEVATED STEEL CATWALKS (y = 2.4)
   // =========================================================================
-  // Decorative trench retaining curbs framing the central bio-sludge zone (low 0.16m, walkable)
+  // Recessed concrete basin (x: -4.8..8.8, z: -2.8..3.8, floorY = -2.8, surfaceY = -0.15)
+  const waterZones: WaterZoneDef[] = [];
+  {
+    const canalMat = new THREE.MeshStandardMaterial({
+      color: 0x334155,
+      map: textures.concrete,
+      roughness: 0.8,
+      metalness: 0.14,
+    });
+    // Canal bottom slab
+    addBox(14.4, 0.4, 7.4, 2.0, -3.0, 0.5, canalMat, true);
+    floorZones.push({ minX: -4.8, maxX: 8.8, minZ: -2.8, maxZ: 3.8, y: -2.8, recessedFloor: true });
+
+    // Canal perimeter retaining walls below street level (y: -3.0..0.0)
+    addBox(0.6, 3.0, 7.4, -5.1, -1.5, 0.5, canalMat, true);
+    addBox(14.4, 3.0, 0.6, 2.0, -1.5, -3.1, canalMat, true);
+    addBox(14.4, 3.0, 0.6, 2.0, -1.5, 4.1, canalMat, true);
+
+    // East Canal Wall (x = 9.1) split around Underwater Secret #5 ('metro_sump', z: -1.4..2.2)
+    addBox(0.6, 3.0, 1.9, 9.1, -1.5, -2.35, canalMat, true);
+    addBox(0.6, 3.0, 2.2, 9.1, -1.5, 3.3, canalMat, true);
+    addBox(0.6, 0.7, 3.6, 9.1, -0.35, 0.4, canalMat, true);
+
+    // Submerged West swim-out steps back to street y=0
+    addBox(0.75, 0.9, 3.2, -4.42, -2.35, 0.5, canalMat, true);
+    floorZones.push({ minX: -4.85, maxX: -4.0, minZ: -1.2, maxZ: 2.2, y: -1.9, recessedFloor: true });
+    addBox(0.65, 1.7, 3.2, -4.48, -1.95, 0.5, canalMat, true);
+    floorZones.push({ minX: -4.85, maxX: -4.1, minZ: -1.2, maxZ: 2.2, y: -1.1, recessedFloor: true });
+    addBox(0.45, 2.45, 3.2, -4.58, -1.58, 0.5, canalMat, true);
+    floorZones.push({ minX: -4.85, maxX: -4.3, minZ: -1.2, maxZ: 2.2, y: -0.35, recessedFloor: true });
+
+    // Low safety curb edge around canal opening (walkable / jumpable)
+    addBox(0.32, 0.22, 6.8, -5.0, 0.11, 0.5, hazardStripeMat, false);
+    addBox(0.32, 0.22, 6.8, 9.0, 0.11, 0.5, hazardStripeMat, false);
+    addBox(14.2, 0.22, 0.32, 2.0, 0.11, -2.95, hazardStripeMat, false);
+    addBox(14.2, 0.22, 0.32, 2.0, 0.11, 3.95, hazardStripeMat, false);
+
+    // Underwater Secret #5 ('metro_sump'): Breakable rusted grate at x = 9.0, z = 0.4
+    registerSecret(
+      'metro_sump',
+      'Flooded Subway Sump',
+      'vent',
+      0.35,
+      2.2,
+      3.4,
+      9.0,
+      -1.65,
+      0.4,
+      ventSecretMat,
+      '[E] Pry Flooded Sump Grate · or Kick [F] / Shoot',
+      { minX: 9.2, maxX: 13.4, minY: -2.9, maxY: -0.2, minZ: -1.6, maxZ: 2.4 },
+      24,
+    );
+
+    // Submerged Sump Chamber (x: 9.1..13.5, z: -1.6..2.4, floorY = -2.8, ceiling just under street slab)
+    addBox(4.4, 0.4, 4.4, 11.3, -3.0, 0.4, canalMat, true);
+    floorZones.push({ minX: 8.8, maxX: 13.4, minZ: -1.6, maxZ: 2.4, y: -2.8, recessedFloor: true });
+    // Ground-level floor zone above sump roof so surface walking at y=0 remains solid
+    floorZones.push({ minX: 8.8, maxX: 13.5, minZ: -1.7, maxZ: 2.5, y: 0 });
+    addBox(4.6, 3.0, 0.6, 11.3, -1.5, -1.8, canalMat, true);
+    addBox(4.6, 3.0, 0.6, 11.3, -1.5, 2.6, canalMat, true);
+    addBox(0.6, 3.0, 4.6, 13.5, -1.5, 0.4, canalMat, true);
+    addBox(4.6, 0.3, 4.6, 11.3, -0.16, 0.4, darkMetalMat, true, false);
+    const sumpLight = new THREE.PointLight(0x22d3ee, 8.5, 8.5, 1.5);
+    sumpLight.position.set(11.4, -0.7, 0.4);
+    levelGroup.add(sumpLight);
+
+    waterZones.push({
+      id: 'l2_metro_canal',
+      label: 'SUBWAY CANAL',
+      minX: -4.8,
+      maxX: 13.3,
+      minZ: -2.8,
+      maxZ: 3.8,
+      floorY: -2.8,
+      surfaceY: -0.15,
+      colorHex: 0x0284c7,
+    });
+  }
+
+  // Decorative trench retaining curbs framing the central foundry lane (low 0.16m, walkable)
   addBox(0.45, 0.16, 22.0, -5.8, 0.08, 0.5, hazardStripeMat, false);
   addBox(0.45, 0.16, 22.0, 9.8, 0.08, 0.5, hazardStripeMat, false);
 
@@ -318,9 +654,14 @@ export function buildMetroBioLevel(textures: ProceduralTextureSet): LevelData {
     // Elevated bridge deck (minY = 2.1, maxY = 2.4 -> walk safely underneath at y=0 OR on top at y=2.4!)
     addBox(17.6, 0.3, 3.0, 2.0, 2.25, cz, steelMat, true);
     floorZones.push({ minX: -6.8, maxX: 10.8, minZ: cz - 1.5, maxZ: cz + 1.5, y: 2.4 });
-    // Safety side guard rails on catwalk edges (only block at catwalk height!)
+    // Safety side guard rails on catwalk edges (leave x: 0.7..3.3 doorway open on South Catwalk for Lift!)
     addBox(17.4, 0.75, 0.16, 2.0, 2.78, cz - 1.42, hazardStripeMat, true);
-    addBox(17.4, 0.75, 0.16, 2.0, 2.78, cz + 1.42, hazardStripeMat, true);
+    if (cz === 6.0) {
+      addBox(7.4, 0.75, 0.16, -3.0, 2.78, cz + 1.42, hazardStripeMat, true);
+      addBox(7.4, 0.75, 0.16, 7.0, 2.78, cz + 1.42, hazardStripeMat, true);
+    } else {
+      addBox(17.4, 0.75, 0.16, 2.0, 2.78, cz + 1.42, hazardStripeMat, true);
+    }
 
     // West & East ramps (run 4.0m, rise 2.4m)
     const rLen = Math.hypot(4.0, 2.4);
@@ -361,6 +702,122 @@ export function buildMetroBioLevel(textures: ProceduralTextureSet): LevelData {
   buildCatwalkBridge(6.0);
   buildCatwalkBridge(-5.0);
 
+  // Hydraulic Catwalk Elevator (Concourse y=0.06 <-> South Catwalk y=2.4 at x=2.0, z=8.65)
+  {
+    const liftX = 2.0;
+    const liftStartY = 0.06;
+    const liftEndY = 2.4;
+    const liftZ = 8.65;
+    const halfW = 1.3;
+    const halfD = 1.1;
+    const thick = 0.26;
+
+    const liftGroup = new THREE.Group();
+    liftGroup.position.set(liftX, liftStartY, liftZ);
+
+    const deckMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(halfW * 2, thick, halfD * 2),
+      steelMat,
+    );
+    deckMesh.position.set(0, -thick / 2, 0);
+    deckMesh.castShadow = true;
+    deckMesh.receiveShadow = true;
+    liftGroup.add(deckMesh);
+
+    const trimE = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.14, halfD * 2), hazardStripeMat);
+    trimE.position.set(halfW - 0.06, -0.05, 0);
+    const trimW = trimE.clone();
+    trimW.position.x = -halfW + 0.06;
+    liftGroup.add(trimE, trimW);
+
+    const ledMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
+    const padLed = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.08, 0.22), ledMat);
+    padLed.position.set(halfW - 0.24, 0.04, halfD - 0.24);
+    liftGroup.add(padLed);
+    levelGroup.add(liftGroup);
+
+    // Corner guide rails & overhead lift beam
+    addBox(0.16, 3.8, 0.16, liftX - halfW + 0.08, 1.9, liftZ + halfD - 0.08, darkMetalMat, true);
+    addBox(0.16, 3.8, 0.16, liftX + halfW - 0.08, 1.9, liftZ + halfD - 0.08, darkMetalMat, true);
+    addBox(halfW * 2 + 0.1, 0.22, 0.22, liftX, 3.85, liftZ + halfD - 0.08, darkMetalMat, false);
+
+    // Bottom & Top call switch posts
+    addBox(0.24, 1.1, 0.24, 3.65, 0.55, 9.65, darkMetalMat, false);
+    const botLed = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.14, 0.08), ledMat);
+    botLed.position.set(3.65, 0.95, 9.78);
+    levelGroup.add(botLed);
+
+    addBox(0.24, 1.0, 0.24, 3.65, 2.9, 7.25, darkMetalMat, false);
+    const topLed = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.14, 0.08), ledMat);
+    topLed.position.set(3.65, 3.25, 7.12);
+    levelGroup.add(topLed);
+
+    const deckCollider: AABBCollider = {
+      minX: liftX - halfW,
+      maxX: liftX + halfW,
+      minY: liftStartY - thick,
+      maxY: liftStartY,
+      minZ: liftZ - halfD,
+      maxZ: liftZ + halfD,
+      tag: 'platform:l2_catwalk_lift',
+    };
+    colliders.push(deckCollider);
+
+    const deckFloorZone: FloorZone = {
+      minX: liftX - halfW - 0.1,
+      maxX: liftX + halfW + 0.1,
+      minZ: liftZ - halfD - 0.1,
+      maxZ: liftZ + halfD + 0.1,
+      y: liftStartY,
+    };
+    floorZones.push(deckFloorZone);
+
+    platforms.push({
+      id: 'l2_catwalk_lift',
+      label: 'Catwalk Hydraulic Lift',
+      trigger: 'interact',
+      state: 'idle_start',
+      startX: liftX,
+      startY: liftStartY,
+      startZ: liftZ,
+      endX: liftX,
+      endY: liftEndY,
+      endZ: liftZ,
+      x: liftX,
+      y: liftStartY,
+      z: liftZ,
+      prevX: liftX,
+      prevY: liftStartY,
+      prevZ: liftZ,
+      dx: 0,
+      dy: 0,
+      dz: 0,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      speed: 2.4,
+      waitDuration: 0,
+      waitTimer: 0,
+      warningDuration: 0,
+      warningTimer: 0,
+      halfW,
+      halfD,
+      thickness: thick,
+      deckCollider,
+      deckFloorZone,
+      meshGroup: liftGroup,
+      extraColliders: [],
+      extraFloorZones: [],
+      extraDestructibles: [],
+      callSwitches: [
+        { x: 3.65, y: 0.9, z: 9.65, radius: 2.5 },
+        { x: 3.65, y: 3.1, z: 7.25, radius: 2.5 },
+      ],
+      indicatorMats: [ledMat],
+      beaconLights: [],
+    });
+  }
+
   // Ambient green toxic under-glow along the canal
   const canalGlow1 = new THREE.PointLight(0x84cc16, 13, 18, 1.4);
   canalGlow1.position.set(1.5, 1.8, 0.5);
@@ -386,14 +843,27 @@ export function buildMetroBioLevel(textures: ProceduralTextureSet): LevelData {
   reactorDuctLight.position.set(0.5, 1.18, -15.0);
   levelGroup.add(reactorDuctLight);
   addBox(6.0, 2.4, 0.9, 7.5, 5.8, -15.0, reactorWallMat, false); // East arch lintel
+  // Shatterable Bio-Lab Observation Safety Glass spanning the East Reactor Arch
+  const labArchGlass = addBox(6.0, 4.6, 0.16, 7.5, 2.3, -15.0, metroGlassMat, true, false, 'destructible:l2_reactor_glass');
+  const labArchGlassCol = colliders[colliders.length - 1];
+  destructibles.push(
+    createDestructibleProp({
+      id: 'l2_reactor_glass',
+      kind: 'glass',
+      bounds: labArchGlassCol,
+      collider: labArchGlassCol,
+      hp: 18,
+      meshes: [labArchGlass],
+    }),
+  );
   addBox(9.0, 7.0, 0.9, 15.0, 3.5, -15.0, reactorWallMat, true);
 
-  // East Reactor Room Wall (x = 14.0, z: -27.5..-15.0)
-  addBox(0.9, 7.0, 12.5, 14.0, 3.5, -21.25, reactorWallMat, true);
+  // East Reactor Room Wall (x = 14.0, z: -36.5..-15.0)
+  addBox(0.9, 7.0, 21.5, 14.0, 3.5, -25.75, reactorWallMat, true);
 
-  // West Reactor Room Wall (x = -12.0, z: -27.5..-15.0) split for SECRET #2 (Cryo Vent!)
+  // West Reactor Room Wall (x = -12.0, z: -36.5..-15.0) split for SECRET #2 (Cryo Vent!)
   addBox(0.9, 7.0, 4.0, -12.0, 3.5, -17.0, reactorWallMat, true);
-  addBox(0.9, 7.0, 5.5, -12.0, 3.5, -24.75, reactorWallMat, true);
+  addBox(0.9, 7.0, 14.5, -12.0, 3.5, -29.25, reactorWallMat, true);
   addBox(0.9, 3.4, 3.0, -12.0, 5.3, -20.5, reactorWallMat, false);
   registerSecret(
     'cryo_vent',
@@ -446,24 +916,24 @@ export function buildMetroBioLevel(textures: ProceduralTextureSet): LevelData {
   reactorLight.position.set(1.0, 3.8, -20.5);
   levelGroup.add(reactorLight);
 
-  // Elevated Reactor Control Mezzanine (y = 2.6, x: -11.5..13.5, z: -27.5..-23.5)
-  addBox(25.0, 0.35, 4.0, 1.0, 2.425, -25.5, concreteMat, true);
-  floorZones.push({ minX: -11.5, maxX: 13.5, minZ: -27.5, maxZ: -23.5, y: 2.6 });
-  addBox(14.0, 0.85, 0.2, -1.5, 3.02, -23.6, hazardStripeMat, true); // Guard rail leaving East ramp clear!
+  // Elevated Reactor Control Mezzanine (y = 2.6, x: -11.5..13.5, z: -35.8..-31.8)
+  addBox(25.0, 0.35, 4.0, 1.0, 2.425, -33.8, concreteMat, true);
+  floorZones.push({ minX: -11.5, maxX: 13.5, minZ: -35.8, maxZ: -31.8, y: 2.6 });
+  addBox(14.0, 0.85, 0.2, -1.5, 3.02, -31.9, hazardStripeMat, true); // Guard rail leaving East ramp clear!
 
-  // East Reactor Control Ramp (x: 8.5..12.5, z: -23.5..-18.0)
+  // East Reactor Control Ramp (x: 8.5..12.5, z: -31.8..-26.3)
   const reactRampLen = Math.hypot(5.5, 2.6);
   const reactRampAng = Math.atan2(2.6, 5.5);
   const reactRamp = new THREE.Mesh(new THREE.BoxGeometry(4.0, 0.28, reactRampLen), steelMat);
-  reactRamp.position.set(10.5, 1.24, -20.75);
+  reactRamp.position.set(10.5, 1.24, -29.05);
   reactRamp.rotation.x = reactRampAng;
   reactRamp.receiveShadow = true;
   levelGroup.add(reactRamp);
   floorZones.push({
     minX: 8.5,
     maxX: 12.5,
-    minZ: -23.5,
-    maxZ: -18.0,
+    minZ: -31.8,
+    maxZ: -26.3,
     y: 0,
     rampAxis: 'z',
     yStart: 2.6,
@@ -473,8 +943,8 @@ export function buildMetroBioLevel(textures: ProceduralTextureSet): LevelData {
   // Reactor Control Consoles flanking the Blue Keycard
   const consoleGlowMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8 });
   [-2.5, 4.5].forEach((cx) => {
-    addBox(1.8, 1.15, 0.8, cx, 3.18, -26.5, darkMetalMat, true);
-    addBox(1.5, 0.45, 0.1, cx, 3.55, -26.05, consoleGlowMat, false, false);
+    addBox(1.8, 1.15, 0.8, cx, 3.18, -34.8, darkMetalMat, true);
+    addBox(1.5, 0.45, 0.1, cx, 3.55, -34.35, consoleGlowMat, false, false);
   });
 
   // =========================================================================
@@ -651,32 +1121,107 @@ export function buildMetroBioLevel(textures: ProceduralTextureSet): LevelData {
   // =========================================================================
   // 9. INDUSTRIAL PROPS, CRATES, VENT FANS & DISTANT NIGHT SKYLINE
   // =========================================================================
-  // Cover crates in Concourse & East Yard (clear of ramps & door lanes)
+  // Destructible Cover Crates in Concourse & East Yard (clear of ramps & door lanes)
   const crateSpecs: Array<[number, number, number, number, number, number]> = [
     [-12.0, 0.7, -2.5, 1.4, 1.4, 1.4],
     [-12.0, 0.7, 0.2, 1.2, 1.4, 1.2],
     [15.8, 0.75, 11.5, 1.5, 1.5, 1.5],
     [17.5, 0.75, 11.5, 1.4, 1.5, 1.4],
-    [16.6, 2.2, 11.5, 1.4, 1.4, 1.4], // stacked top crate
+    [19.2, 0.7, 11.5, 1.4, 1.4, 1.4],
     [15.5, 0.7, -11.5, 1.4, 1.4, 1.4],
     [-8.5, 0.7, -20.5, 1.4, 1.4, 1.4],
+    // Bio-Reactor Boss Arena destructible cover pillars
+    [-6.5, 0.9, -24.5, 1.8, 1.8, 1.8],
+    [6.5, 0.9, -24.5, 1.8, 1.8, 1.8],
+    [-6.5, 0.9, -29.5, 1.8, 1.8, 1.8],
+    [4.8, 0.9, -29.5, 1.8, 1.8, 1.8],
   ];
-  crateSpecs.forEach(([cx, cy, cz, cw, ch, cd]) => {
-    addBox(cw, ch, cd, cx, cy, cz, crateMat, true);
+  crateSpecs.forEach(([cx, cy, cz, cw, ch, cd], idx) => {
+    const id = `l2_crate_${idx}`;
+    const mesh = addBox(cw, ch, cd, cx, cy, cz, crateMat, true, true, `destructible:${id}`);
+    const col = colliders[colliders.length - 1];
+    destructibles.push(
+      createDestructibleProp({
+        id,
+        kind: 'crate',
+        bounds: col,
+        collider: col,
+        hp: 35,
+        meshes: [mesh],
+      }),
+    );
   });
 
-  // Curved Gooseneck Sodium Streetlamps along Concourse & Platform
+  // Curved Gooseneck Sodium Streetlamps along Concourse & Platform (shootable bulbs!)
   [
     { x: -26.2, y: 2.0, z: 9.2, rotY: 0, dir: 1 as const },
     { x: -26.2, y: 2.0, z: 21.0, rotY: 0, dir: 1 as const },
     { x: 17.8, y: 0, z: 14.5, rotY: 0, dir: -1 as const },
     { x: -9.5, y: 0, z: 18.0, rotY: 0, dir: 1 as const },
-  ].forEach((s) => {
+  ].forEach((s, idx) => {
     const lamp = createGooseneckLampModel(s.dir);
     lamp.position.set(s.x, s.y, s.z);
     lamp.rotation.y = s.rotY;
     levelGroup.add(lamp);
+    const globeX = s.x + s.dir * 1.28;
+    const globeY = s.y + 5.66;
+    const channelId = `l2_streetlamp_${idx}`;
+    const globeMat = lamp.userData.globeMat as THREE.MeshBasicMaterial | undefined;
+    neonLightMaps.registerExistingSign({
+      id: channelId,
+      worldX: globeX,
+      worldZ: s.z,
+      streetRadius: 9.0,
+      colorHex: '#ffd685',
+      brokenness: 0,
+      tubeMat: globeMat,
+    });
+    destructibles.push(
+      createDestructibleProp({
+        id: channelId,
+        kind: 'lamp',
+        bounds: {
+          minX: globeX - 0.55,
+          maxX: globeX + 0.55,
+          minY: globeY - 0.45,
+          maxY: globeY + 0.45,
+          minZ: s.z - 0.55,
+          maxZ: s.z + 0.55,
+          tag: `destructible:${channelId}`,
+        },
+        hp: 10,
+        meshes: [],
+        hideMeshesOnDestroy: false,
+        lightMapChannelId: channelId,
+        emissiveMat: globeMat,
+        baseEmissiveColorHex: 0xffd685,
+      }),
+    );
   });
+  neonLightMaps.forceInitialRender();
+
+  // Emergency Fire/Coolant Hydrant on Metro Concourse (shootable water fountain!)
+  const l2Hydrant = createFireHydrantModel();
+  l2Hydrant.position.set(-13.2, 0, 5.2);
+  levelGroup.add(l2Hydrant);
+  destructibles.push(
+    createDestructibleProp({
+      id: 'l2_hydrant_0',
+      kind: 'hydrant',
+      bounds: {
+        minX: -13.6,
+        maxX: -12.8,
+        minY: 0,
+        maxY: 1.05,
+        minZ: 4.8,
+        maxZ: 5.6,
+        tag: 'destructible:l2_hydrant_0',
+      },
+      hp: 18,
+      meshes: [],
+      hideMeshesOnDestroy: false,
+    }),
+  );
 
   // Industrial Coolant Tanks & Vent Ducts on perimeter ledges
   const tank1 = createWaterTowerModel();
@@ -709,36 +1254,37 @@ export function buildMetroBioLevel(textures: ProceduralTextureSet): LevelData {
   l2ColaGlow.rotation.y = Math.PI / 2;
   l2ColaGlow.position.set(-26.71, 3.22, 14.5);
   levelGroup.add(l2ColaGlow);
-  interactiveProps.push({
-    id: 'l2_cola',
-    kind: 'cola',
-    pos: new THREE.Vector3(-26.7, 3.0, 14.5),
-    prompt: '[E] Buy Atomic Cola (+5 HP)',
-    usesLeft: 3,
-    maxUses: 3,
-    toggleState: false,
-    indicatorMesh: l2ColaGlow,
-  });
+  interactiveProps.push(
+    createColaMachineProp({
+      id: 'l2_cola',
+      pos: new THREE.Vector3(-26.7, 3.0, 14.5),
+      prompt: '[E] Buy Atomic Cola (+5 HP)',
+      indicatorMesh: l2ColaGlow,
+    }),
+  );
 
-  // 2. Subway Platform Canopy Light Switch
+  // 2. Subway Platform Canopy Light Switch + Dynamic Metro LightMap Link
   const l2LightLed = new THREE.Mesh(
     new THREE.BoxGeometry(0.06, 0.14, 0.1),
     new THREE.MeshBasicMaterial({ color: 0x4ade80 }),
   );
   l2LightLed.position.set(-15.58, 3.35, 15.0);
   levelGroup.add(l2LightLed);
-  interactiveProps.push({
-    id: 'l2_light_switch',
-    kind: 'light',
-    pos: new THREE.Vector3(-15.55, 3.35, 15.0),
-    prompt: '[E] Toggle Platform Lights',
-    usesLeft: 999,
-    maxUses: 999,
-    toggleState: true,
-    targetLight: platLight,
-    baseIntensity: 14,
-    indicatorMesh: l2LightLed,
-  });
+  interactiveProps.push(
+    createLightSwitchProp({
+      id: 'l2_light_switch',
+      pos: new THREE.Vector3(-15.55, 3.35, 15.0),
+      prompt: '[E] Toggle Platform Lights',
+      targetLight: platLight,
+      baseIntensity: 14,
+      indicatorMesh: l2LightLed,
+      onToggleLightMap: (enabled, lightMaps) => {
+        lightMaps.setChannelEnabled('metro_e1l2', enabled);
+        lightMaps.setStreetAmbientScale(enabled ? 1.0 : 0.42);
+        lightMaps.setBrickAmbientScale(enabled ? 1.0 : 0.48);
+      },
+    }),
+  );
 
   // 3. Bio-Reactor West Wall Mirror
   const l2MirrorFrame = addBox(0.08, 1.4, 1.65, -11.5, 1.75, -17.2, steelMat, false, false);
@@ -749,38 +1295,41 @@ export function buildMetroBioLevel(textures: ProceduralTextureSet): LevelData {
   l2MirrorGlass.rotation.y = Math.PI / 2;
   l2MirrorGlass.position.set(-11.44, 1.75, -17.2);
   levelGroup.add(l2MirrorFrame, l2MirrorGlass);
-  interactiveProps.push({
-    id: 'l2_mirror',
-    kind: 'mirror',
-    pos: new THREE.Vector3(-11.4, 1.6, -17.2),
-    prompt: '[E] Check Mirror',
-    usesLeft: 999,
-    maxUses: 999,
-    toggleState: false,
-  });
+  interactiveProps.push(
+    createMirrorProp({
+      id: 'l2_mirror',
+      pos: new THREE.Vector3(-11.4, 1.6, -17.2),
+      prompt: '[E] Check Mirror',
+    }),
+  );
 
-  // 4. Bio-Reactor Control Mezzanine Surveillance Console
-  interactiveProps.push({
-    id: 'l2_camera',
-    kind: 'camera',
-    pos: new THREE.Vector3(-2.5, 3.6, -26.1),
-    prompt: '[E] Access Reactor Security Feed',
-    usesLeft: 999,
-    maxUses: 999,
-    toggleState: false,
-  });
+  // 4. Bio-Reactor Control Mezzanine Surveillance Console (marks hostiles on Automap)
+  const l2CamScreen = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.8, 0.36),
+    new THREE.MeshBasicMaterial({ color: 0x22c55e }),
+  );
+  l2CamScreen.position.set(-2.5, 3.55, -34.28);
+  levelGroup.add(l2CamScreen);
+  interactiveProps.push(
+    createCameraTerminalProp({
+      id: 'l2_camera',
+      pos: new THREE.Vector3(-2.5, 3.6, -34.4),
+      prompt: '[E] Scan Hostiles via Reactor Console',
+      indicatorMesh: l2CamScreen,
+    }),
+  );
 
-  // 5. Concourse Water Tap mounted on North Platform Wall
-  addBox(0.45, 0.35, 0.28, -19.5, 1.15, 5.86, steelMat, false, false);
-  interactiveProps.push({
-    id: 'l2_water_tap',
-    kind: 'water',
-    pos: new THREE.Vector3(-19.5, 1.15, 5.8),
-    prompt: '[E] Drink from Water Tap (+2 HP)',
-    usesLeft: 3,
-    maxUses: 3,
-    toggleState: false,
-  });
+  // 5. Subway Platform Water Tap mounted on Boarding Canopy Pillar
+  addBox(0.32, 0.35, 0.38, -15.25, 2.95, 9.5, steelMat, false, false);
+  interactiveProps.push(
+    createWaterSourceProp({
+      id: 'l2_water_tap',
+      pos: new THREE.Vector3(-15.2, 2.95, 9.5),
+      prompt: '[E] Drink from Water Tap (+2 HP)',
+      emptyPrompt: 'Water Tap Dry',
+      emptyToast: 'Water pipes ran dry!',
+    }),
+  );
 
   // Distant Night Skyline Silhouette beyond Metro Foundry Walls
   const beaconMat = new THREE.MeshBasicMaterial({ color: 0x34d399 });
@@ -815,41 +1364,49 @@ export function buildMetroBioLevel(textures: ProceduralTextureSet): LevelData {
     { x: -1.5, y: 2.4, z: -5.0 },
     { x: -4.8, y: 0, z: -18.5 },
     { x: 6.2, y: 0, z: -18.5 },
+    { x: -9.5, y: 0, z: -27.0 },
+    { x: 6.8, y: 0, z: -27.2 },
     { x: 16.5, y: 0, z: -2.0 },
     // Hint barrel outside Cracked High-Voltage Armory (Secret #3)!
     { x: 20.0, y: 0, z: 18.8 },
   ];
 
   const hazardSpawns: HazardSpawnDef[] = [
-    // Central Bio-Sludge Trench pools (safely bypassed via y = 2.4 Catwalk Bridges!)
-    { kind: 'toxic_waste', x: -1.8, y: 0, z: 0.5, radius: 2.45 },
-    { kind: 'toxic_waste', x: 4.8, y: 0, z: 0.2, radius: 2.35 },
+    // Flanking Bio-Sludge Trench pools clear of the clean Drainage Canal!
+    { kind: 'toxic_waste', x: -8.6, y: 0, z: 0.4, radius: 2.1 },
+    { kind: 'toxic_waste', x: 12.2, y: 0, z: 0.4, radius: 2.0 },
     { kind: 'toxic_waste', x: 1.5, y: 0, z: -10.5, radius: 2.15 },
-    { kind: 'toxic_waste', x: 1.5, y: 0, z: 11.2, radius: 2.05 },
+    { kind: 'toxic_waste', x: 1.5, y: 0, z: 12.2, radius: 2.05 },
     // Exit Chamber coolant spill in North corner (away from NUKE switch at z = -6.0)
     { kind: 'toxic_waste', x: 23.2, y: 0, z: -11.8, radius: 1.75 },
   ];
 
   const pickupSpawns: Array<{ type: PickupType; x: number; y: number; z: number }> = [
-    // Platform & Concourse
+    // Platform, North Depot Curb & Concourse
     { type: 'shells', x: -17.0, y: 2.0, z: 9.0 },
     { type: 'armor', x: -24.5, y: 2.0, z: 12.0 },
-    { type: 'shells', x: -19.8, y: 0.45, z: -1.5 },
-    { type: 'medkit', x: -20.4, y: 0.45, z: -11.2 },
+    { type: 'shells', x: -23.5, y: 0.45, z: -18.2 },
+    { type: 'medkit', x: -23.5, y: 0.45, z: -24.0 },
     { type: 'chaingun_ammo', x: 2.0, y: 2.4, z: 6.0 },
     { type: 'rockets', x: 16.5, y: 0, z: 7.5 },
     { type: 'medkit', x: 12.2, y: 0, z: -10.5 },
-    { type: 'atomic', x: -8.5, y: 2.6, z: -25.5 },
-    { type: 'rockets', x: 7.5, y: 2.6, z: -25.5 },
+    { type: 'atomic', x: -8.5, y: 2.6, z: -33.8 },
+    { type: 'rockets', x: 7.5, y: 2.6, z: -33.8 },
+
+    // Bio-Reactor Boss Arena sustain & heavy ammo pickups
+    { type: 'medkit', x: -10.2, y: 0, z: -29.5 },
+    { type: 'armor', x: 12.2, y: 2.6, z: -33.8 },
+    { type: 'devastator_ammo', x: -10.2, y: 0, z: -22.5 },
+    { type: 'rockets', x: 7.2, y: 0, z: -22.0 },
 
     // OBJECTIVE: Blue Access Keycard on North Reactor Control Mezzanine!
-    { type: 'blue_key', x: 1.0, y: 2.6, z: -25.5 },
+    { type: 'blue_key', x: 1.0, y: 2.6, z: -33.8 },
 
-    // SECRET #1 STASH — Subway Conductor Cache
-    { type: 'rockets', x: -20.5, y: 0, z: -20.0 },
-    { type: 'atomic', x: -22.4, y: 0, z: -19.2 },
-    { type: 'armor', x: -18.6, y: 0, z: -19.2 },
-    { type: 'chaingun_ammo', x: -20.5, y: 0, z: -21.8 },
+    // SECRET #1 STASH — Subway Conductor Cache (inside North Depot West Secret!)
+    { type: 'rockets', x: -26.0, y: 0.45, z: -20.8 },
+    { type: 'atomic', x: -26.2, y: 0.45, z: -19.0 },
+    { type: 'armor', x: -25.6, y: 0.45, z: -22.6 },
+    { type: 'chaingun_ammo', x: -26.5, y: 0.45, z: -22.2 },
 
     // SECRET #2 STASH — Reactor Cryo Coolant Duct (Collectible Weapon: Freezethrower!)
     { type: 'weapon_freezer', x: -14.0, y: 0, z: -20.5 },
@@ -866,6 +1423,25 @@ export function buildMetroBioLevel(textures: ProceduralTextureSet): LevelData {
     { type: 'pipebomb_ammo', x: -5.0, y: 0, z: 23.4 },
     { type: 'medkit', x: -1.0, y: 0, z: 23.4 },
     { type: 'armor', x: -3.0, y: 0, z: 26.0 },
+
+    // Sprint 3A Special Weapons in Level 2
+    { type: 'weapon_shrinker', x: 20.0, y: 0, z: -20.5 },
+    { type: 'shrinker_ammo', x: 18.5, y: 0, z: -19.5 },
+    { type: 'weapon_tripbomb', x: -14.0, y: 0, z: 23.5 },
+    { type: 'tripbomb_ammo', x: -15.5, y: 0, z: 23.5 },
+
+    // Sprint 3B Inventory Items in Level 2
+    { type: 'item_jetpack', x: -21.0, y: 2.0, z: 10.5 },
+    { type: 'item_nightvision', x: -5.5, y: 0, z: -10.5 },
+    { type: 'item_holo', x: 11.5, y: 0, z: 9.0 },
+    { type: 'item_medkit', x: -2.0, y: 2.4, z: 6.0 },
+
+    // Sprint 4B Scuba Gear & Flooded Subway Sump Underwater Secret #5 Loot
+    { type: 'item_scuba', x: -6.2, y: 0, z: 3.4 },
+    { type: 'atomic', x: 11.8, y: -2.8, z: 0.4 },
+    { type: 'armor', x: 10.6, y: -2.8, z: -0.6 },
+    { type: 'devastator_ammo', x: 10.6, y: -2.8, z: 1.4 },
+    { type: 'rockets', x: 2.0, y: -2.8, z: 0.5 },
   ];
 
   return {
@@ -876,7 +1452,7 @@ export function buildMetroBioLevel(textures: ProceduralTextureSet): LevelData {
     doorCollider,
     doorLight,
     doorPos: { x: 19.5, z: -6.0, baseY: 1.9 },
-    bounds: { minX: -27.0, maxX: 27.0, minZ: -27.0, maxZ: 27.0 },
+    bounds: { minX: -27.0, maxX: 27.0, minZ: -35.8, maxZ: 27.0 },
     nukeSwitchPos,
     nukeButtonMesh,
     rotatingFans,
@@ -885,6 +1461,9 @@ export function buildMetroBioLevel(textures: ProceduralTextureSet): LevelData {
     neonLightMaps,
     secrets,
     interactiveProps,
+    destructibles,
+    platforms,
+    waterZones,
     barrelSpawns,
     hazardSpawns,
     pickupSpawns,

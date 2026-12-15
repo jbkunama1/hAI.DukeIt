@@ -2,13 +2,20 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import {
   AABBCollider,
+  AutomapElevatorMarker,
+  AutomapEnemyMarker,
   AutomapRect,
   AutomapSnapshot,
+  AutomapTrainMarker,
+  AutomapWaterMarker,
+  BossHudSnapshot,
   CustomAudioSlot,
   DIFFICULTIES,
   Difficulty,
+  EnemyType,
   GamePhase,
   HudSnapshot,
+  PickupType,
   WEAPON_ORDER,
   WEAPONS,
   WeaponId,
@@ -18,6 +25,7 @@ import { createProceduralTextures, ProceduralTextureSet } from './textures';
 import {
   createEnemyModel,
   createExplosiveBarrelModel,
+  createHoloDecoyModel,
   createPickupModel,
   createViewmodelRig,
   ViewmodelRig,
@@ -28,23 +36,32 @@ import { WeaponOverlayState } from '../components/RetroWeaponOverlay';
 import { PlayerDamageVisualEvent } from '../components/BloodSplatterOverlay';
 import { CameraShakeSystem } from './cameraShake';
 import { HazardZoneManager } from './hazardZones';
+import { WaterZoneManager } from './waterZones';
 import { clampPitch, GameInputController } from './input';
 import {
   alertNearbyEnemies,
   EnemyAIContext,
   EnemyEntity,
+  getEnemyBaseStats,
+  provokeEnemyInfight,
   triggerEnemyEvade,
   updateEnemiesAI,
+  updateEnemySpriteView,
 } from './enemyAI';
 import {
   BarrelEntity,
   damageBarrel,
+  damageDestructibleProp,
   damageSecretBarrier,
+  DestructiblePropEntity,
   InteractablesContext,
   PickupEntity,
+  resetDestructibleProps,
   tryInteract,
+  unlockSecurityDoor,
   updateBarrels,
   updateDoorAndSecrets,
+  updateInteractables,
   updateInteractPrompt,
   updatePickups,
 } from './interactables';
@@ -55,8 +72,26 @@ import {
   PipeBombEntity,
   ProjectileEntity,
   SharedProjectileAssets,
+  TripbombEntity,
 } from './projectiles';
 import { FREEZE_QUIPS, HeroQuipSystem, KILL_QUIPS, SECRET_QUIPS } from './quips';
+import { InventorySystem } from './inventory';
+import {
+  isEntityOnPlatform,
+  MovingPlatformEntity,
+  PlatformUpdateCallbacks,
+  resetPlatforms,
+  reversePlatform,
+  updatePlatforms,
+} from './platforms';
+import {
+  loadGameFromSlot,
+  saveGameToSlot,
+  getSaveSlotSummaries,
+  getUnlockedMaxSector,
+  setUnlockedMaxSector,
+  serializeGame,
+} from './save';
 
 export { KILL_QUIPS, FREEZE_QUIPS, SECRET_QUIPS };
 
@@ -107,6 +142,8 @@ const _right = new THREE.Vector3();
 const _up = new THREE.Vector3(0, 1, 0);
 const _projDir = new THREE.Vector3();
 const _euler = new THREE.Euler(0, 0, 0, 'YXZ');
+const _tripbombBox: AABBCollider = { minX: 0, maxX: 0, minY: 0, maxY: 0, minZ: 0, maxZ: 0 };
+const _decoyTarget = { active: false, x: 0, y: 0, z: 0 };
 
 const PLAYER_RADIUS = 0.55;
 const PLAYER_STAND_HEIGHT = 1.85;
@@ -147,6 +184,7 @@ export class NukeGameEngine {
   private dynamicGroup: THREE.Group;
   private hazardGroup: THREE.Group;
   private hazardZones: HazardZoneManager;
+  private waterZones: WaterZoneManager;
 
   // Dynamic lights
   private muzzleLight: THREE.PointLight;
@@ -154,6 +192,8 @@ export class NukeGameEngine {
   private enemyMuzzleLightLife = 0;
   private explosionLight: THREE.PointLight;
   private explosionLightLife = 0;
+  private hemiLight!: THREE.HemisphereLight;
+  private holoDecoyMesh: THREE.Group | null = null;
 
   // Shared realistic ballistic & player projectile geometries/materials (zero per-shot GPU alloc)
   private projAssets: SharedProjectileAssets;
@@ -186,8 +226,16 @@ export class NukeGameEngine {
   private maxHealth = 100;
   private armor = 50;
   private maxArmor = 100;
-  private jetpackFuel = 100;
+  private inventory = new InventorySystem();
   private jetpackActive = false;
+  private underwater = false;
+  private headSubmerged = false;
+  private oxygen = 100;
+  private drowningTickTimer = 0.35;
+  private drowningQuipArmed = true;
+  private underwaterBubbleTimer = 0;
+  private perfFrameMsAvg = 0;
+  private perfSampleCount = 0;
   private crouchToggled = false;
   private crouchBlend = 0;
   private currentPlayerHeight = PLAYER_STAND_HEIGHT;
@@ -196,6 +244,180 @@ export class NukeGameEngine {
   private hasBlueKey = false;
   private doorUnlocked = false;
   private doorOpenAmount = 0;
+
+  // Settings
+  private volume = 1.0;
+  private mouseSensitivity = 1.0;
+  private crosshairStyle: 'classic' | 'dot' | 'cross' = 'classic';
+
+  public saveGame(slotId: number | 'quick' | 'auto'): void {
+    const playerState = {
+      x: this.playerX,
+      y: this.playerY,
+      z: this.playerZ,
+      yaw: this.playerYaw,
+      pitch: this.playerPitch,
+      health: this.health,
+      maxHealth: this.maxHealth,
+      armor: this.armor,
+      maxArmor: this.maxArmor,
+      jetpackFuel: this.inventory.jetpackFuel,
+      activeWeapon: this.activeWeapon,
+      ownedWeapons: { ...this.ownedWeapons },
+      ammo: { ...this.ammo },
+      inventoryItems: this.inventory.itemsSnapshot,
+      hasBlueKey: this.hasBlueKey,
+      doorUnlocked: this.doorUnlocked,
+      score: this.score,
+      kills: this.kills,
+      shotsFired: this.shotsFired,
+      shotsHit: this.shotsHit,
+      barrelsBlown: this.barrelsBlown,
+      secretsFound: this.secretsFound,
+      elapsedSeconds: this.elapsedSeconds,
+    };
+
+    const payload = serializeGame(
+      this.sectorIdx,
+      this.difficulty,
+      playerState,
+      this.enemies,
+      this.barrels,
+      [],
+      this.level.platforms,
+      this.level.secrets.filter((s) => s.discovered).map((s) => s.name),
+      this.doorOpenAmount,
+    );
+
+    const ok = saveGameToSlot(slotId, payload);
+    if (ok) {
+      const slotName =
+        slotId === 'quick' ? 'Quicksave' : slotId === 'auto' ? 'Autosave' : `Slot ${slotId}`;
+      this.showToast(`${slotName} saved successfully!`);
+      this.audio.playNukeSwitch();
+      this.quips.trigger('save');
+      setUnlockedMaxSector(this.sectorIdx);
+      this.emitHud();
+    } else {
+      this.showToast('Failed to save game.');
+    }
+  }
+
+  public loadGame(slotId: number | 'quick' | 'auto'): void {
+    const data = loadGameFromSlot(slotId);
+    if (!data) {
+      this.showToast('Save file not found or corrupted.');
+      this.audio.playEmptyClick();
+      return;
+    }
+
+    try {
+      this.sectorIdx = THREE.MathUtils.clamp(data.sectorIndex, 0, SECTORS.length - 1);
+      this.difficulty = data.difficulty;
+      this.loadSector(this.sectorIdx);
+
+      this.playerX = data.player.x;
+      this.playerY = data.player.y;
+      this.playerZ = data.player.z;
+      this.playerYaw = data.player.yaw;
+      this.playerPitch = data.player.pitch;
+      this.health = data.player.health;
+      this.maxHealth = data.player.maxHealth;
+      this.armor = data.player.armor;
+      this.maxArmor = data.player.maxArmor;
+      this.activeWeapon = data.player.activeWeapon;
+      this.ownedWeapons = { ...data.player.ownedWeapons };
+      this.ammo = { ...data.player.ammo };
+      this.hasBlueKey = data.player.hasBlueKey;
+      this.doorUnlocked = data.player.doorUnlocked;
+      this.doorOpenAmount = data.world.doorOpenAmount;
+      this.score = data.player.score;
+      this.kills = data.player.kills;
+      this.shotsFired = data.player.shotsFired;
+      this.shotsHit = data.player.shotsHit;
+      this.barrelsBlown = data.player.barrelsBlown;
+      this.secretsFound = data.player.secretsFound;
+      this.elapsedSeconds = data.player.elapsedSeconds;
+
+      this.inventory.restoreFromSnapshot(data.player.inventoryItems);
+      this.inventory.jetpackFuel = data.player.jetpackFuel;
+
+      for (const se of data.world.enemies) {
+        const target = this.enemies.find((e) => e.id === se.id);
+        if (target) {
+          target.x = se.x;
+          target.y = se.y;
+          target.z = se.z;
+          target.vx = se.vx;
+          target.vy = se.vy;
+          target.vz = se.vz;
+          target.hp = se.hp;
+          target.state = se.state as any;
+          if (se.hp <= 0 || se.state === 'dead') {
+            target.state = 'dead';
+            target.rig.root.visible = false;
+          }
+        }
+      }
+
+      this.phase = 'playing';
+      this.automapOpen = false;
+      this.audio.startMusic(true);
+      this.requestPointerLockSafe();
+      this.audio.playNukeSwitch();
+      this.quips.trigger('load');
+      const slotName =
+        slotId === 'quick' ? 'Quicksave' : slotId === 'auto' ? 'Autosave' : `Slot ${slotId}`;
+      this.showToast(`${slotName} loaded successfully.`);
+      this.emitHud();
+      this.emitWeaponOverlay(0, 0);
+    } catch (err) {
+      console.error('Error loading save:', err);
+      this.showToast('Error loading save game file.');
+    }
+  }
+
+  public quickSave(): void {
+    if (this.phase !== 'playing') return;
+    this.saveGame('quick');
+  }
+
+  public quickLoad(): void {
+    if (this.phase !== 'playing' && this.phase !== 'paused') return;
+    this.loadGame('quick');
+  }
+
+  public setVolume(v: number): void {
+    this.volume = THREE.MathUtils.clamp(v, 0, 1);
+    this.audio.setMasterVolume(this.volume);
+    this.emitHud();
+  }
+
+  public setMouseSensitivity(s: number): void {
+    this.mouseSensitivity = THREE.MathUtils.clamp(s, 0.2, 3.0);
+    this.emitHud();
+  }
+
+  public setCrosshairStyle(style: 'classic' | 'dot' | 'cross'): void {
+    this.crosshairStyle = style;
+    this.emitHud();
+  }
+
+  public openSaveLoadMenu(): void {
+    this.phase = 'save_load';
+    if (document.pointerLockElement) {
+      document.exitPointerLock?.();
+    }
+    this.emitHud();
+  }
+
+  public openSettingsMenu(): void {
+    this.phase = 'settings';
+    if (document.pointerLockElement) {
+      document.exitPointerLock?.();
+    }
+    this.emitHud();
+  }
 
   // Arsenal & Combat feel
   private activeWeapon: WeaponId = 'pistol';
@@ -207,6 +429,8 @@ export class NukeGameEngine {
     pipebomb: false,
     freezer: false,
     devastator: false,
+    shrinker: false,
+    tripbomb: false,
   };
   private ammo: Record<WeaponId, number> = {
     pistol: 999,
@@ -216,7 +440,10 @@ export class NukeGameEngine {
     pipebomb: 0,
     freezer: 0,
     devastator: 0,
+    shrinker: 0,
+    tripbomb: 0,
   };
+  private tripbombs: TripbombEntity[] = [];
   private fireCooldown = 0;
   private weaponRecoil = 0;
   private weaponSwapOffset = 0;
@@ -280,6 +507,48 @@ export class NukeGameEngine {
   private lowHealthQuipArmed = true;
   private wasJetpackActive = false;
   private wasInCrawlDuct = false;
+  private rampageStreak = 0;
+  private rampageWindowTimer = 0;
+  private rampageActive = false;
+  private rampageTimer = 0;
+  private rampageMaxTimer = 14;
+  private enemyScanTimer = 0;
+  private automapEnemiesBuffer: AutomapEnemyMarker[] = [];
+  private automapElevatorsBuffer: AutomapElevatorMarker[] = [];
+  private automapWaterBuffer: AutomapWaterMarker[] = [];
+  private automapTrainBuffer: AutomapTrainMarker = {
+    minX: 0,
+    maxX: 0,
+    minZ: 0,
+    maxZ: 0,
+    moving: false,
+    warning: false,
+  };
+  private enemyRidingPlatformBuffer = new Int8Array(128);
+  private trainHazardCooldown = 0;
+  private platformCallbacks: PlatformUpdateCallbacks = {
+    playerX: 0,
+    playerY: 0,
+    playerZ: 0,
+    playerGrounded: true,
+    time: 0,
+    onEnterWarning: (plat) => {
+      if (plat.isTrain) {
+        this.audio.playTrainWarningHorn();
+        this.showToast('WARNING: Metro Express departing!');
+      }
+    },
+    onStartMoving: (plat) => {
+      if (!plat.isTrain) {
+        this.audio.playElevatorMove();
+      }
+    },
+    onStopMoving: (plat) => {
+      if (!plat.isTrain) {
+        this.audio.playElevatorStop();
+      }
+    },
+  };
 
   // Entities & Pools
   private nextEntityId = 1;
@@ -365,6 +634,7 @@ export class NukeGameEngine {
 
     // Warm Sunset-Sodium / Cool Violet-Night Hollywood Lighting Rig
     const hemi = new THREE.HemisphereLight(0x8878e8, 0x361f22, 0.92);
+    this.hemiLight = hemi;
     this.scene.add(hemi);
 
     const keyLight = new THREE.DirectionalLight(0xffcb96, 1.65);
@@ -406,6 +676,7 @@ export class NukeGameEngine {
 
     this.level = buildHollywoodLevel(this.textures);
     this.scene.add(this.level.levelGroup);
+    this.waterZones = new WaterZoneManager(this.scene, this.level.waterZones);
 
     // Dynamic entity & hazard zone containers
     this.dynamicGroup = new THREE.Group();
@@ -445,6 +716,8 @@ export class NukeGameEngine {
         this.crouchToggled = !this.crouchToggled;
       },
       toggleAutomap: () => this.toggleAutomap(),
+      cycleInventory: (dir) => this.cycleInventoryItem(dir),
+      useActiveInventoryItem: () => this.useActiveInventoryItem(),
       onLookDelta: (dx, dy) => {
         this.playerYaw -= dx;
         this.playerPitch = clampPitch(this.playerPitch - dy);
@@ -454,6 +727,8 @@ export class NukeGameEngine {
       onPointerLockChange: () => {
         this.emitHud();
       },
+      quickSave: () => this.quickSave(),
+      quickLoad: () => this.quickLoad(),
     });
 
     this.bindEvents();
@@ -582,11 +857,12 @@ export class NukeGameEngine {
   public startNewMission(sectorIndex = 0): void {
     const safeIdx = THREE.MathUtils.clamp(sectorIndex, 0, SECTORS.length - 1);
     this.audio.unlock();
-    this.audio.startMusic();
+    this.audio.startMusic(true);
     this.sectorIdx = safeIdx;
     this.health = 100;
     this.armor = 50;
-    this.jetpackFuel = 100;
+    this.inventory.resetForNewMission();
+    this.setNightVisionVisual(false);
     this.activeWeapon = 'shotgun';
     this.ownedWeapons = {
       pistol: true,
@@ -596,6 +872,8 @@ export class NukeGameEngine {
       pipebomb: false,
       freezer: false,
       devastator: false,
+      shrinker: false,
+      tripbomb: false,
     };
     this.ammo = {
       pistol: 999,
@@ -605,6 +883,8 @@ export class NukeGameEngine {
       pipebomb: 0,
       freezer: 0,
       devastator: 0,
+      shrinker: 0,
+      tripbomb: 0,
     };
     this.score = 0;
     this.loadSector(safeIdx);
@@ -658,6 +938,8 @@ export class NukeGameEngine {
     }
     this.audio.unlock();
     this.sectorIdx = next;
+    this.inventory.resetForNextSector();
+    this.setNightVisionVisual(false);
     // Carry over collected weapons & ammo with a generous resupply bonus + heal floor
     this.health = Math.max(this.health, 85);
     this.armor = Math.max(this.armor, 40);
@@ -672,6 +954,12 @@ export class NukeGameEngine {
     }
     if (this.ownedWeapons.devastator) {
       this.ammo.devastator = Math.min(WEAPONS.devastator.maxAmmo, this.ammo.devastator + 24);
+    }
+    if (this.ownedWeapons.shrinker) {
+      this.ammo.shrinker = Math.min(WEAPONS.shrinker.maxAmmo, this.ammo.shrinker + 12);
+    }
+    if (this.ownedWeapons.tripbomb) {
+      this.ammo.tripbomb = Math.min(WEAPONS.tripbomb.maxAmmo, this.ammo.tripbomb + 2);
     }
     this.loadSector(next);
     this.phase = 'playing';
@@ -697,6 +985,7 @@ export class NukeGameEngine {
     this.automapOpen = false;
     this.input.clearMovementAndMouse();
     this.audio.setJetpackSound(false);
+    this.audio.setUnderwater(false);
     if (document.pointerLockElement) {
       document.exitPointerLock?.();
     }
@@ -714,13 +1003,27 @@ export class NukeGameEngine {
     this.currentEyeHeight = PLAYER_STAND_EYE;
     this.activeHazard = 'none';
     this.hazardTickTimer = 0;
+    this.underwater = false;
+    this.headSubmerged = false;
+    this.oxygen = 100;
+    this.drowningTickTimer = 0.35;
+    this.drowningQuipArmed = true;
+    this.resetRampage();
+    this.inventory.nightVisionActive = false;
+    this.inventory.jetpackArmed = false;
+    this.inventory.scubaActive = false;
+    this.inventory.holoDecoy.active = false;
+    this.inventory.syncSnapshots();
+    this.setNightVisionVisual(false);
     this.viewmodel.root.visible = false;
     this.audio.setJetpackSound(false);
+    this.audio.setUnderwater(false);
     this.audio.stopMusic();
     if (document.pointerLockElement) {
       document.exitPointerLock?.();
     }
     this.ensureLevelForSector(this.sectorIdx);
+    resetPlatforms(this.level.platforms);
     this.populateSectorEntities(this.sectorIdx);
     this.emitHud();
     this.emitWeaponOverlay(0, 0);
@@ -747,6 +1050,11 @@ export class NukeGameEngine {
     if (nextMusic && this.phase === 'playing') {
       this.audio.startMusic();
     }
+    this.emitHud();
+  }
+
+  public toggleThemeSong(): void {
+    this.audio.toggleManualThemeSong();
     this.emitHud();
   }
 
@@ -784,6 +1092,7 @@ export class NukeGameEngine {
     const mapIdx = index >= 1 ? 1 : 0;
     if (this.loadedLevelMapIndex === mapIdx) return;
 
+    this.waterZones.dispose(this.scene);
     this.scene.remove(this.level.levelGroup);
     this.level.dispose();
 
@@ -791,6 +1100,7 @@ export class NukeGameEngine {
       mapIdx === 1 ? buildMetroBioLevel(this.textures) : buildHollywoodLevel(this.textures);
     this.loadedLevelMapIndex = mapIdx;
     this.scene.add(this.level.levelGroup);
+    this.waterZones = new WaterZoneManager(this.scene, this.level.waterZones);
   }
 
   private loadSector(index: number): void {
@@ -830,25 +1140,28 @@ export class NukeGameEngine {
       sec.collider.maxY = sec.maxY;
     }
 
-    // Reset interactive props (cola stock, light switches, camera screens, water sources)
+    // Reset interactive & destructible props generically via prop callbacks
     for (const prop of this.level.interactiveProps) {
-      prop.usesLeft = prop.maxUses;
-      prop.toggleState = prop.kind === 'light';
-      if (prop.kind === 'light' && prop.targetLight) {
-        prop.targetLight.intensity = prop.baseIntensity ?? 15;
-      }
-      if (prop.indicatorMesh) {
-        const mat = prop.indicatorMesh.material as THREE.MeshBasicMaterial;
-        if (prop.kind === 'light') mat.color.setHex(0x4ade80);
-        else if (prop.kind === 'cola') mat.color.setHex(0x38bdf8);
-        else if (prop.kind === 'camera') mat.color.setHex(0x22c55e);
-      }
+      prop.cooldownTimer = 0;
+      prop.onReset?.(prop, this.level);
     }
+    resetDestructibleProps(this.level);
+    resetPlatforms(this.level.platforms);
+    this.trainHazardCooldown = 0;
+    this.level.neonLightMaps.forceRedraw();
+    this.enemyScanTimer = 0;
+
+    for (const tb of this.tripbombs) {
+      this.dynamicGroup.remove(tb.mesh);
+      this.dynamicGroup.remove(tb.beamMesh);
+    }
+    this.tripbombs = [];
 
     this.quips.reset();
     this.lowHealthQuipArmed = true;
     this.wasJetpackActive = false;
     this.wasInCrawlDuct = false;
+    this.resetRampage();
 
     // Reset player spawn on Hollywood Rooftop overlooking Starlite Cinema
     const sp = this.level.playerSpawn;
@@ -870,6 +1183,13 @@ export class NukeGameEngine {
     this.pickupFlash = 0;
     this.activeHazard = 'none';
     this.hazardTickTimer = 0;
+    this.underwater = false;
+    this.headSubmerged = false;
+    this.oxygen = 100;
+    this.drowningTickTimer = 0.35;
+    this.drowningQuipArmed = true;
+    this.underwaterBubbleTimer = 0;
+    this.audio.setUnderwater(false);
     this.cameraShake.reset();
     this.weaponMoveBlend = 0;
     this.weaponStrafeTilt = 0;
@@ -909,6 +1229,8 @@ export class NukeGameEngine {
     this.pickups = [];
     this.projectiles = [];
     this.pipeBombs = [];
+    this.tripbombs = [];
+    this.holoDecoyMesh = null;
     this.clearDecals();
   }
 
@@ -921,63 +1243,104 @@ export class NukeGameEngine {
     this.decalLayer = 0;
   }
 
+  private createEnemyEntity(type: EnemyType, x: number, y: number, z: number): EnemyEntity {
+    const diff = DIFFICULTIES[this.difficulty];
+    const base = getEnemyBaseStats(type);
+    const rig = createEnemyModel(type, this.textures);
+    rig.root.position.set(x, y, z);
+    this.dynamicGroup.add(rig.root);
+
+    const maxHp = Math.round(base.hp * diff.enemyHpMult);
+    return {
+      id: this.nextEntityId++,
+      type,
+      rig,
+      x,
+      y,
+      z,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      hp: maxHp,
+      maxHp,
+      radius: base.radius,
+      height: base.height,
+      speed: base.speed,
+      state: 'idle',
+      stateTimer: 0.35 + Math.random() * 0.45,
+      frozenTimer: 0,
+      attackCooldown: 0.65 + Math.random() * 0.85,
+      hitFlashTimer: 0,
+      walkCycle: Math.random() * 6,
+      deadTimer: 0,
+      flankSide: Math.random() < 0.5 ? -1 : 1,
+      flankTimer: 1.8 + Math.random() * 2.2,
+      dodgeCooldown: 0.5 + Math.random() * 1.1,
+      evadeVx: 0,
+      evadeVz: 0,
+      crouching: false,
+      crouchAmount: 0,
+      jetpackTimer: 0,
+      burstLeft: 0,
+      burstTimer: 0,
+      attackMode: 'primary',
+      lastSeenX: x,
+      lastSeenY: y,
+      lastSeenZ: z,
+      memoryTimer: 0,
+      stuckTimer: 0,
+      lastPosX: x,
+      lastPosZ: z,
+      avoidSign: Math.random() < 0.5 ? -1 : 1,
+      weaponRecoil: 0,
+      targetHoverY: y + base.hoverHeight,
+      infightTargetId: null,
+      infightTimer: 0,
+      infightCooldown: 0,
+      summonCooldown: type === 'commander' ? 5.0 + Math.random() * 2.5 : undefined,
+      bossPhase: type === 'boss' ? 1 : undefined,
+      bossSpecialCooldown: type === 'boss' ? 5.5 : undefined,
+      warningTimer: 0,
+      facingYaw: Math.atan2(this.playerX - x, this.playerZ - z),
+      spriteDirBin: 0,
+      waterDamageTimer: 0,
+    };
+  }
+
+  private spawnEnemyInstance(type: EnemyType, x: number, y: number, z: number): EnemyEntity | null {
+    const MAX_ACTIVE_ENEMIES = 26;
+    let aliveCount = 0;
+    for (let i = 0; i < this.enemies.length; i++) {
+      if (this.enemies[i].state !== 'dead') aliveCount++;
+    }
+    if (aliveCount >= MAX_ACTIVE_ENEMIES) return null;
+
+    const entity = this.createEnemyEntity(type, x, y, z);
+    entity.state = 'chase';
+    entity.lastSeenX = this.playerX;
+    entity.lastSeenY = this.playerY;
+    entity.lastSeenZ = this.playerZ;
+    entity.memoryTimer = 8.0;
+    this.enemies.push(entity);
+    this.totalEnemiesInSector++;
+    return entity;
+  }
+
+  private isBossAlive(): boolean {
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (e.type === 'boss' && e.state !== 'dead') return true;
+    }
+    return false;
+  }
+
   private populateSectorEntities(index: number): void {
     this.clearDynamicEntities();
     const cfg = SECTORS[index] ?? SECTORS[0];
-    const diff = DIFFICULTIES[this.difficulty];
 
     // Enemies
     cfg.spawns.forEach((sp) => {
-      const rig = createEnemyModel(sp.type, this.textures);
-      rig.root.position.set(sp.x, sp.y, sp.z);
-      this.dynamicGroup.add(rig.root);
-
-      const baseHp = sp.type === 'trooper' ? 56 : sp.type === 'pigcop' ? 120 : 155;
-      const maxHp = Math.round(baseHp * diff.enemyHpMult);
-      this.enemies.push({
-        id: this.nextEntityId++,
-        type: sp.type,
-        rig,
-        x: sp.x,
-        y: sp.y,
-        z: sp.z,
-        vx: 0,
-        vy: 0,
-        vz: 0,
-        hp: maxHp,
-        maxHp,
-        radius: sp.type === 'pigcop' ? 0.68 : 0.56,
-        height: sp.type === 'octabrain' ? 2.6 : 2.15,
-        speed: sp.type === 'trooper' ? 6.2 : sp.type === 'pigcop' ? 5.6 : 5.0,
-        state: 'idle',
-        stateTimer: 0.35 + Math.random() * 0.45,
-        frozenTimer: 0,
-        attackCooldown: 0.65 + Math.random() * 0.85,
-        hitFlashTimer: 0,
-        walkCycle: Math.random() * 6,
-        deadTimer: 0,
-        flankSide: Math.random() < 0.5 ? -1 : 1,
-        flankTimer: 1.8 + Math.random() * 2.2,
-        dodgeCooldown: 0.5 + Math.random() * 1.1,
-        evadeVx: 0,
-        evadeVz: 0,
-        crouching: false,
-        crouchAmount: 0,
-        jetpackTimer: 0,
-        burstLeft: 0,
-        burstTimer: 0,
-        attackMode: 'primary',
-        lastSeenX: sp.x,
-        lastSeenY: sp.y,
-        lastSeenZ: sp.z,
-        memoryTimer: 0,
-        stuckTimer: 0,
-        lastPosX: sp.x,
-        lastPosZ: sp.z,
-        avoidSign: Math.random() < 0.5 ? -1 : 1,
-        weaponRecoil: 0,
-        targetHoverY: sp.y + 1.98,
-      });
+      this.enemies.push(this.createEnemyEntity(sp.type, sp.x, sp.y, sp.z));
     });
     this.totalEnemiesInSector = this.enemies.length;
 
@@ -1123,6 +1486,35 @@ export class NukeGameEngine {
       return;
     }
 
+    // Laser Tripbomb special flow: place on solid wall first before consuming ammo
+    if (this.activeWeapon === 'tripbomb') {
+      if (this.ammo.tripbomb < def.ammoPerShot) {
+        this.audio.playEmptyClick();
+        this.quips.trigger('reload_empty');
+        this.fireCooldown = 0.22;
+        this.selectWeapon('pistol');
+        return;
+      }
+      if (this.tripbombs.length >= 6) {
+        this.audio.playEmptyClick();
+        this.showToast('Max 6 active Laser Tripbombs!');
+        this.fireCooldown = 0.25;
+        return;
+      }
+      const placed = this.tryPlaceTripbomb();
+      if (!placed) {
+        this.fireCooldown = 0.22;
+        return;
+      }
+      this.ammo.tripbomb = Math.max(0, this.ammo.tripbomb - def.ammoPerShot);
+      this.fireCooldown = 1 / def.fireRate;
+      this.weaponRecoil = Math.min(0.45, this.weaponRecoil + def.recoilKick);
+      this.cameraShake.addWeaponFire('tripbomb', def.shake);
+      this.shotsFired++;
+      this.emitHud();
+      return;
+    }
+
     if (!def.infiniteAmmo && this.ammo[this.activeWeapon] < def.ammoPerShot) {
       this.audio.playEmptyClick();
       this.quips.trigger('reload_empty');
@@ -1158,6 +1550,8 @@ export class NukeGameEngine {
       this.audio.playDevastatorShot();
       if (this.devastatorSide < 0) this.devastatorRecoilL = 0.14;
       else this.devastatorRecoilR = 0.14;
+    } else if (this.activeWeapon === 'shrinker') {
+      this.audio.playShrinkerShot();
     }
 
     // Muzzle flash placement & color
@@ -1169,12 +1563,17 @@ export class NukeGameEngine {
       pipebomb: [0.24, -0.22, -0.6],
       freezer: [0.25, -0.22, -1.06],
       devastator: [this.devastatorSide * 0.34, -0.24, -0.96],
+      shrinker: [0.24, -0.22, -0.98],
+      tripbomb: [0.22, -0.24, -0.8],
     };
     const [mx, my, mz] = muzzleOffsets[this.activeWeapon];
     const flashMat = this.viewmodel.muzzleFlash.material as THREE.MeshBasicMaterial;
     if (this.activeWeapon === 'freezer') {
       flashMat.color.setHex(0x22d3ee);
       this.muzzleLight.color.setHex(0x22d3ee);
+    } else if (this.activeWeapon === 'shrinker') {
+      flashMat.color.setHex(0x10b981);
+      this.muzzleLight.color.setHex(0x10b981);
     } else {
       flashMat.color.setHex(0xffd15c);
       this.muzzleLight.color.setHex(0xffb84d);
@@ -1192,6 +1591,8 @@ export class NukeGameEngine {
       } else if (this.activeWeapon === 'devastator') {
         this.spawnDevastatorRocket(this.devastatorSide);
         this.devastatorSide = this.devastatorSide === 1 ? -1 : 1;
+      } else if (this.activeWeapon === 'shrinker') {
+        this.spawnShrinkerProjectile();
       }
       this.emitHud();
       return;
@@ -1234,6 +1635,10 @@ export class NukeGameEngine {
           6,
           4.8,
         );
+      } else if (res.hitTripbomb) {
+        landedAny = true;
+        this.detonateTripbomb(res.hitTripbomb);
+        this.spawnParticles(res.point.x, res.point.y, res.point.z, 0xff4444, 6, 4.5);
       } else if (res.hitBarrel) {
         landedAny = true;
         damageBarrel(this.getInteractablesContext(), res.hitBarrel, def.damage);
@@ -1242,6 +1647,16 @@ export class NukeGameEngine {
         landedAny = true;
         damageSecretBarrier(this.getInteractablesContext(), res.hitSecret, def.damage);
         this.spawnParticles(res.point.x, res.point.y, res.point.z, 0x38bdf8, 6, 4.5);
+      } else if (res.hitDestructible) {
+        damageDestructibleProp(
+          this.getInteractablesContext(),
+          res.hitDestructible,
+          def.damage,
+          res.point.x,
+          res.point.y,
+          res.point.z,
+        );
+        this.spawnParticles(res.point.x, res.point.y, res.point.z, 0xfde047, 4, 3.8);
       } else {
         this.spawnParticles(res.point.x, res.point.y, res.point.z, 0xfde047, 4, 3.8);
       }
@@ -1333,6 +1748,38 @@ export class NukeGameEngine {
         if (dot > 0.4) {
           connected = true;
           damageSecretBarrier(this.getInteractablesContext(), sec, 42);
+        }
+      }
+    }
+
+    // Check destructible props (glass, crates, hydrants, lamps) in melee cone
+    const interactCtx = this.getInteractablesContext();
+    for (let i = 0; i < this.level.destructibles.length; i++) {
+      const d = this.level.destructibles[i];
+      if (d.destroyed) continue;
+      const dx = d.centerX - this.playerX;
+      const dz = d.centerZ - this.playerZ;
+      const dist = Math.hypot(dx, dz);
+      if (dist <= 3.6 && Math.abs(d.centerY - (this.playerY + 1.1)) < 2.6) {
+        const dot = (dx * _dir.x + dz * _dir.z) / Math.max(0.001, dist);
+        if (dot > 0.4) {
+          connected = true;
+          damageDestructibleProp(interactCtx, d, 42, d.centerX, d.centerY, d.centerZ);
+        }
+      }
+    }
+
+    // Check active Laser Tripbombs in melee cone
+    for (let i = this.tripbombs.length - 1; i >= 0; i--) {
+      const tb = this.tripbombs[i];
+      const dx = tb.x - this.playerX;
+      const dz = tb.z - this.playerZ;
+      const dist = Math.hypot(dx, dz);
+      if (dist <= 3.2 && Math.abs(tb.y - (this.playerY + 1.1)) < 2.2) {
+        const dot = (dx * _dir.x + dz * _dir.z) / Math.max(0.001, dist);
+        if (dot > 0.4) {
+          connected = true;
+          this.detonateTripbomb(tb);
         }
       }
     }
@@ -1487,7 +1934,240 @@ export class NukeGameEngine {
     });
   }
 
-  private triggerExplosion(x: number, y: number, z: number, radius: number, maxDamage: number, fromPlayer = true): void {
+  private spawnShrinkerProjectile(): void {
+    this.camera.getWorldDirection(_dir);
+    const sx = this.playerX + _dir.x * 0.85;
+    const sy = this.playerY + Math.max(0.58, this.currentEyeHeight - 0.12) + _dir.y * 0.85;
+    const sz = this.playerZ + _dir.z * 0.85;
+
+    const grp = new THREE.Group();
+    const ring = new THREE.Mesh(this.projAssets.shrinkerRingGeo, this.projAssets.shrinkerRingMat);
+    const core = new THREE.Mesh(this.projAssets.shrinkerCoreGeo, this.projAssets.shrinkerCoreMat);
+    grp.add(ring, core);
+    grp.position.set(sx, sy, sz);
+    grp.lookAt(sx + _dir.x, sy + _dir.y, sz + _dir.z);
+    this.dynamicGroup.add(grp);
+
+    const speed = 30;
+    this.projectiles.push({
+      mesh: grp,
+      x: sx,
+      y: sy,
+      z: sz,
+      vx: _dir.x * speed,
+      vy: _dir.y * speed,
+      vz: _dir.z * speed,
+      fromPlayer: true,
+      kind: 'shrinker',
+      bouncesLeft: 0,
+      gravity: 0,
+      homing: 0,
+      whizzed: true,
+      age: 0,
+      damage: WEAPONS.shrinker.damage,
+      life: 2.8,
+    });
+  }
+
+  private tryPlaceTripbomb(): boolean {
+    const ox = this.playerX;
+    const oy = this.playerY + this.currentEyeHeight;
+    const oz = this.playerZ;
+    this.camera.getWorldDirection(_dir);
+
+    let bestT = 3.8;
+    let hitCol: AABBCollider | null = null;
+    for (let i = 0; i < this.level.colliders.length; i++) {
+      const col = this.level.colliders[i];
+      if (col.maxY - col.minY < 1.2) continue;
+      if (
+        col === this.level.doorCollider ||
+        (col.tag &&
+          (col.tag.startsWith('secret:') ||
+            col.tag.startsWith('destructible:') ||
+            col.tag === 'security_door'))
+      ) {
+        continue;
+      }
+      const t = this.rayIntersectsAABB(ox, oy, oz, _dir.x, _dir.y, _dir.z, col, bestT);
+      if (t > 0.25 && t < bestT) {
+        bestT = t;
+        hitCol = col;
+      }
+    }
+
+    if (!hitCol) {
+      this.showToast('Aim closer at a solid wall to place a Tripbomb!');
+      return false;
+    }
+
+    const hx = ox + _dir.x * bestT;
+    const hy = oy + _dir.y * bestT;
+    const hz = oz + _dir.z * bestT;
+
+    const dMinX = Math.abs(hx - hitCol.minX);
+    const dMaxX = Math.abs(hx - hitCol.maxX);
+    const dMinZ = Math.abs(hz - hitCol.minZ);
+    const dMaxZ = Math.abs(hz - hitCol.maxZ);
+    const dMinY = Math.abs(hy - hitCol.minY);
+    const dMaxY = Math.abs(hy - hitCol.maxY);
+    const minAll = Math.min(dMinX, dMaxX, dMinZ, dMaxZ, dMinY, dMaxY);
+
+    if (minAll === dMinY || minAll === dMaxY) {
+      this.showToast('Tripbombs must be placed on a vertical wall!');
+      return false;
+    }
+
+    let nx = 0;
+    let nz = 0;
+    if (minAll === dMinX) nx = -1;
+    else if (minAll === dMaxX) nx = 1;
+    else if (minAll === dMinZ) nz = -1;
+    else nz = 1;
+
+    const placeY = THREE.MathUtils.clamp(hy, Math.max(hitCol.minY + 0.25, 0.35), hitCol.maxY - 0.2);
+    const bx = hx + nx * 0.08;
+    const bz = hz + nz * 0.08;
+
+    // Cast opposite laser ray along (nx, 0, nz) up to 24m
+    const rayStartX = bx + nx * 0.14;
+    const rayStartZ = bz + nz * 0.14;
+    let oppT = 24;
+    for (let i = 0; i < this.level.colliders.length; i++) {
+      const col = this.level.colliders[i];
+      if (col.maxY <= col.minY || col === hitCol) continue;
+      const t = this.rayIntersectsAABB(rayStartX, placeY, rayStartZ, nx, 0, nz, col, oppT);
+      if (t > 0.05 && t < oppT) {
+        oppT = t;
+      }
+    }
+
+    const startOffset = 0.11;
+    const endDist = Math.min(24, 0.14 + oppT);
+    const beamLength = Math.max(0.25, endDist - startOffset);
+    const targetX = bx + nx * endDist;
+    const targetZ = bz + nz * endDist;
+
+    const grp = new THREE.Group();
+    const box = new THREE.Mesh(this.projAssets.tripbombBoxGeo, this.projAssets.tripbombBoxMat);
+    const emitter = new THREE.Mesh(this.projAssets.tripbombEmitterGeo, this.projAssets.tripbombEmitterMat);
+    emitter.rotation.x = Math.PI / 2;
+    emitter.position.z = 0.09;
+    grp.add(box, emitter);
+    grp.position.set(bx, placeY, bz);
+    grp.rotation.y = Math.atan2(nx, nz);
+    this.dynamicGroup.add(grp);
+
+    const beamMesh = new THREE.Mesh(this.projAssets.tripbombBeamGeo, this.projAssets.tripbombBeamMat);
+    _vecA.set(nx, 0, nz);
+    beamMesh.quaternion.setFromUnitVectors(_up, _vecA);
+    beamMesh.scale.set(1, beamLength, 1);
+    const midDist = startOffset + beamLength * 0.5;
+    beamMesh.position.set(bx + nx * midDist, placeY, bz + nz * midDist);
+    beamMesh.visible = false;
+    this.dynamicGroup.add(beamMesh);
+
+    this.audio.playTripbombPlace();
+    this.tripbombs.push({
+      mesh: grp,
+      beamMesh,
+      x: bx,
+      y: placeY,
+      z: bz,
+      normalX: nx,
+      normalZ: nz,
+      targetX,
+      targetY: placeY,
+      targetZ,
+      beamLength,
+      armTimer: 0.65,
+      armed: false,
+    });
+    return true;
+  }
+
+  private detonateTripbomb(tb: TripbombEntity): void {
+    const idx = this.tripbombs.indexOf(tb);
+    if (idx === -1) return;
+    this.tripbombs.splice(idx, 1);
+    this.dynamicGroup.remove(tb.mesh);
+    this.dynamicGroup.remove(tb.beamMesh);
+    disposeDynamicObject(tb.mesh, this.projAssets);
+    disposeDynamicObject(tb.beamMesh, this.projAssets);
+    this.triggerExplosion(tb.x, tb.y, tb.z, 7.2, WEAPONS.tripbomb.damage, true);
+    this.emitHud();
+  }
+
+  private updateTripbombs(dt: number): void {
+    for (let i = this.tripbombs.length - 1; i >= 0; i--) {
+      const tb = this.tripbombs[i];
+      if (!tb) continue;
+
+      const pulse = 0.85 + Math.sin(this.titleTime * 16 + i * 1.7) * 0.3;
+      tb.beamMesh.scale.set(pulse, tb.beamLength, pulse);
+
+      if (!tb.armed) {
+        tb.armTimer -= dt;
+        tb.beamMesh.visible = Math.sin(this.titleTime * 28) > 0;
+        if (tb.armTimer <= 0) {
+          tb.armed = true;
+          tb.beamMesh.visible = true;
+        }
+        continue;
+      }
+
+      const segDx = tb.targetX - tb.x;
+      const segDz = tb.targetZ - tb.z;
+      const segLenSq = segDx * segDx + segDz * segDz;
+      let triggered = false;
+
+      // Check player crossing the laser beam
+      if (tb.y >= this.playerY - 0.15 && tb.y <= this.playerY + this.currentPlayerHeight + 0.15) {
+        const proj =
+          segLenSq > 0.0001
+            ? THREE.MathUtils.clamp(((this.playerX - tb.x) * segDx + (this.playerZ - tb.z) * segDz) / segLenSq, 0, 1)
+            : 0;
+        const cx = tb.x + segDx * proj;
+        const cz = tb.z + segDz * proj;
+        if (Math.hypot(this.playerX - cx, this.playerZ - cz) < PLAYER_RADIUS + 0.12) {
+          triggered = true;
+        }
+      }
+
+      // Check alive enemies crossing the laser beam
+      if (!triggered) {
+        for (let ei = 0; ei < this.enemies.length; ei++) {
+          const e = this.enemies[ei];
+          if (e.state === 'dead') continue;
+          if (tb.y < e.y - 0.15 || tb.y > e.y + e.height + 0.15) continue;
+          const proj =
+            segLenSq > 0.0001
+              ? THREE.MathUtils.clamp(((e.x - tb.x) * segDx + (e.z - tb.z) * segDz) / segLenSq, 0, 1)
+              : 0;
+          const cx = tb.x + segDx * proj;
+          const cz = tb.z + segDz * proj;
+          if (Math.hypot(e.x - cx, e.z - cz) < e.radius + 0.18) {
+            triggered = true;
+            break;
+          }
+        }
+      }
+
+      if (triggered) {
+        this.detonateTripbomb(tb);
+      }
+    }
+  }
+
+  private triggerExplosion(
+    x: number,
+    y: number,
+    z: number,
+    radius: number,
+    maxDamage: number,
+    fromPlayer = true,
+    ownerEnemyId?: number,
+  ): void {
     this.audio.playExplosion(1.0);
     this.explosionLight.position.set(x, y + 0.8, z);
     this.explosionLight.intensity = 34;
@@ -1516,6 +2196,7 @@ export class NukeGameEngine {
     let killsFromBlast = 0;
     for (const enemy of this.enemies) {
       if (enemy.state === 'dead') continue;
+      if (ownerEnemyId !== undefined && enemy.id === ownerEnemyId) continue;
       const dx = enemy.x - x;
       const dy = enemy.y + 1.0 - y;
       const dz = enemy.z - z;
@@ -1536,6 +2217,9 @@ export class NukeGameEngine {
           true,
         );
         if (died) killsFromBlast++;
+        else if (ownerEnemyId !== undefined && enemy.type !== 'boss') {
+          provokeEnemyInfight(this.enemies, enemy, ownerEnemyId);
+        }
       }
     }
 
@@ -1557,25 +2241,53 @@ export class NukeGameEngine {
     }
 
     // Breach Cracked Secret Walls & Vent Grates with explosives!
+    const interactCtx = this.getInteractablesContext();
     for (const sec of this.level.secrets) {
       if (sec.opened || sec.mode === 'push') continue;
       const d = Math.hypot(sec.interactPos.x - x, sec.interactPos.y - y, sec.interactPos.z - z);
       if (d < radius + 1.4) {
-        damageSecretBarrier(this.getInteractablesContext(), sec, maxDamage);
+        damageSecretBarrier(interactCtx, sec, maxDamage);
       }
     }
 
-    // Self splash damage (capped so rocket jumps/close blasts feel fair)
-    if (distToPlayer < radius * 0.72) {
-      const selfDmg = Math.round(28 * (1 - distToPlayer / (radius * 0.72)));
-      if (selfDmg > 2) {
-        this.damagePlayer(selfDmg, x, z, 0.24);
+    // Shatter/damage destructible world props in explosion radius
+    for (let i = 0; i < this.level.destructibles.length; i++) {
+      const prop = this.level.destructibles[i];
+      if (prop.destroyed) continue;
+      const d = Math.hypot(prop.centerX - x, prop.centerY - y, prop.centerZ - z);
+      if (d < radius + 0.9) {
+        damageDestructibleProp(interactCtx, prop, maxDamage, prop.centerX, prop.centerY, prop.centerZ);
+      }
+    }
+
+    // Detonate nearby Laser Tripbombs in blast radius
+    for (let ti = this.tripbombs.length - 1; ti >= 0; ti--) {
+      const tb = this.tripbombs[ti];
+      if (!tb) continue;
+      const d = Math.hypot(tb.x - x, tb.y - y, tb.z - z);
+      if (d < radius * 0.9) {
+        this.detonateTripbomb(tb);
+      }
+    }
+
+    // Player splash damage (self-damage capped for player explosions; full blast for enemy grenades/drones)
+    if (fromPlayer) {
+      if (distToPlayer < radius * 0.72) {
+        const selfDmg = Math.round(28 * (1 - distToPlayer / (radius * 0.72)));
+        if (selfDmg > 2) {
+          this.damagePlayer(selfDmg, x, z, 0.24);
+        }
+      }
+    } else if (distToPlayer < radius) {
+      const blastDmg = Math.round(maxDamage * (0.3 + 0.7 * (1 - distToPlayer / radius)));
+      if (blastDmg > 2) {
+        this.damagePlayer(blastDmg, x, z, 0.45);
       }
     }
   }
 
   private freezeEnemy(enemy: EnemyEntity): void {
-    if (enemy.state === 'dead' || enemy.state === 'frozen') return;
+    if (enemy.state === 'dead' || enemy.state === 'frozen' || enemy.type === 'boss') return;
     enemy.state = 'frozen';
     enemy.frozenTimer = 6.5;
     enemy.vx = 0;
@@ -1602,14 +2314,103 @@ export class NukeGameEngine {
     enemy.rig.freezeShell.visible = false;
     enemy.rig.root.visible = false;
     this.kills++;
-    this.score += (enemy.type === 'octabrain' ? 350 : enemy.type === 'pigcop' ? 200 : 120) + 150;
+    this.score += getEnemyBaseStats(enemy.type).score + 150;
     this.audio.playIceShatter();
     this.spawnParticles(enemy.x, enemy.y + 1.1, enemy.z, 0x67e8f9, 22, 9.5);
     this.spawnParticles(enemy.x, enemy.y + 1.2, enemy.z, 0xe0f2fe, 12, 7.5);
     this.hitstopTimer = Math.max(this.hitstopTimer, 0.055);
     this.cameraShake.addImpact(0.55);
     this.showToast('SHATTERED! +150 Cryo Bonus!');
+    this.recordKillForRampage();
     this.emitHud();
+  }
+
+  private shrinkEnemy(enemy: EnemyEntity): void {
+    if (enemy.state === 'dead' || enemy.state === 'frozen' || enemy.type === 'boss') return;
+    const alreadyShrunk = !!enemy.shrunk;
+    const base = getEnemyBaseStats(enemy.type);
+    enemy.shrunk = true;
+    enemy.shrinkTimer = 9.0;
+    enemy.radius = 0.22;
+    enemy.height = base.height * 0.35;
+    enemy.speed = base.speed * 0.55;
+    enemy.rig.root.scale.setScalar(0.3);
+    this.spawnParticles(enemy.x, enemy.y + 0.5, enemy.z, 0x10b981, 14, 5.5);
+    if (!alreadyShrunk) {
+      const quip = this.quips.trigger('shrink');
+      if (!quip) {
+        this.showToast('SHRUNK! Step on them to SQUISH!');
+      }
+    }
+    this.emitHud();
+  }
+
+  private squishEnemy(enemy: EnemyEntity): void {
+    if (enemy.state === 'dead') return;
+    enemy.state = 'dead';
+    enemy.squished = true;
+    enemy.shrunk = false;
+    enemy.shrinkTimer = 0;
+    enemy.hp = 0;
+    enemy.deadTimer = 0;
+    enemy.crouching = false;
+    enemy.rig.chargeOrb.visible = false;
+    enemy.rig.freezeShell.visible = false;
+    enemy.rig.root.scale.set(0.52, 0.1, 0.52);
+    this.kills++;
+    this.score += getEnemyBaseStats(enemy.type).score + 100;
+    this.audio.playSquish();
+    this.spawnParticles(enemy.x, enemy.y + 0.25, enemy.z, 0x991b1b, 16, 7.2);
+    this.spawnParticles(enemy.x, enemy.y + 0.2, enemy.z, 0x10b981, 8, 4.5);
+    this.spawnBloodFloorDecal(enemy.x, enemy.z, enemy.y, 1.45, 0x991b1b, 0.5, 0.45);
+    this.hitMarker = 'kill';
+    this.hitMarkerTimer = 0.28;
+    this.hitstopTimer = Math.max(this.hitstopTimer, 0.04);
+    this.cameraShake.addImpact(0.3);
+    const quip = this.quips.trigger('squish', { force: true });
+    if (!quip) {
+      this.showToast('SQUISHED! +100 Stomp Bonus!');
+    }
+    this.recordKillForRampage();
+    this.emitHud();
+  }
+
+  private updateShrunkStomp(): void {
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (!e.shrunk || e.state === 'dead' || e.state === 'frozen') continue;
+      const distXZ = Math.hypot(this.playerX - e.x, this.playerZ - e.z);
+      if (distXZ < 0.95 && this.playerY <= e.y + 1.05 && this.playerY + this.currentPlayerHeight >= e.y) {
+        this.squishEnemy(e);
+      }
+    }
+  }
+
+  private resetRampage(): void {
+    const wasActive = this.rampageActive;
+    this.rampageStreak = 0;
+    this.rampageWindowTimer = 0;
+    this.rampageTimer = 0;
+    this.rampageActive = false;
+    if (wasActive) {
+      this.audio.setRampageMode(false);
+    }
+  }
+
+  private recordKillForRampage(): void {
+    this.rampageStreak++;
+    this.rampageWindowTimer = 7.0;
+
+    if (this.rampageActive) {
+      this.rampageTimer = Math.min(20, this.rampageTimer + 4.5);
+      this.rampageMaxTimer = Math.max(this.rampageMaxTimer, this.rampageTimer);
+    } else if (this.rampageStreak >= 3) {
+      this.rampageActive = true;
+      this.rampageTimer = 14.0;
+      this.rampageMaxTimer = 14.0;
+      this.audio.setRampageMode(true);
+      this.quips.trigger('big_kill', { force: true });
+    }
   }
 
   private damageEnemy(
@@ -1678,12 +2479,14 @@ export class NukeGameEngine {
 
     if (enemy.hp <= 0) {
       enemy.state = 'dead';
+      enemy.shrunk = false;
+      enemy.shrinkTimer = 0;
       enemy.deadTimer = 0;
       enemy.crouching = false;
       enemy.rig.chargeOrb.visible = false;
       enemy.rig.freezeShell.visible = false;
       this.kills++;
-      this.score += enemy.type === 'octabrain' ? 350 : enemy.type === 'pigcop' ? 200 : 120;
+      this.score += getEnemyBaseStats(enemy.type).score;
       this.audio.playEnemyVocal(enemy.type, 'death');
       this.spawnParticles(enemy.x, enemy.y + 1.1, enemy.z, 0x991b1b, 14, 7.5);
       this.spawnParticles(enemy.x, enemy.y + 1.0, enemy.z, 0xdc2626, 10, 6.2);
@@ -1693,10 +2496,41 @@ export class NukeGameEngine {
         this.spawnBloodSplatter(enemy, hx, hy, hz, sprayDirX, -0.08, sprayDirZ, true, isExplosive);
       }
 
-      if (enemy.type === 'octabrain') {
-        this.quips.trigger('big_kill');
-      } else {
-        this.quips.trigger('kill');
+      if (enemy.type === 'boss') {
+        this.audio.playExplosion(1.0);
+        this.audio.playBossShockwave();
+        this.explosionLight.position.set(enemy.x, enemy.y + 2.0, enemy.z);
+        this.explosionLight.intensity = 42;
+        this.explosionLightLife = 0.45;
+        this.spawnParticles(enemy.x, enemy.y + 2.0, enemy.z, 0x34d399, 28, 11.5);
+        this.spawnParticles(enemy.x, enemy.y + 1.5, enemy.z, 0xfbbf24, 24, 10.0);
+        this.spawnShockwave(enemy.x, enemy.y + 0.3, enemy.z, 14.0);
+        this.cameraShake.addImpact(1.2);
+        this.hitstopTimer = Math.max(this.hitstopTimer, 0.085);
+        this.quips.trigger('boss_kill', { force: true });
+        if (!this.doorUnlocked) {
+          unlockSecurityDoor(this.getInteractablesContext());
+        }
+        this.showToast('BIO-REACTOR OVERLORD DESTROYED! EXIT UNLOCKED!');
+        this.recordKillForRampage();
+        this.emitHud();
+        return true;
+      }
+
+      const wasRampage = this.rampageActive;
+      this.recordKillForRampage();
+      if (!wasRampage && !this.rampageActive) {
+        if (enemy.type === 'octabrain' || enemy.type === 'commander') {
+          this.quips.trigger('big_kill');
+        } else {
+          this.quips.trigger('kill');
+        }
+      } else if (wasRampage) {
+        if (enemy.type === 'octabrain' || enemy.type === 'commander') {
+          this.quips.trigger('big_kill');
+        } else {
+          this.quips.trigger('kill');
+        }
       }
       this.emitHud();
       return true;
@@ -1708,8 +2542,20 @@ export class NukeGameEngine {
     }
 
     // Smart pain-reflex dodge: agile enemies evade sideways when shot!
-    if (enemy.dodgeCooldown <= 0 && enemy.state !== 'evade' && Math.random() < 0.65) {
-      triggerEnemyEvade(this.getEnemyAIContext(), enemy, this.playerX, this.playerZ, enemy.type === 'trooper');
+    if (
+      enemy.type !== 'sentry' &&
+      enemy.type !== 'boss' &&
+      enemy.dodgeCooldown <= 0 &&
+      enemy.state !== 'evade' &&
+      Math.random() < 0.65
+    ) {
+      triggerEnemyEvade(
+        this.getEnemyAIContext(),
+        enemy,
+        this.playerX,
+        this.playerZ,
+        enemy.type === 'trooper' || enemy.type === 'enforcer',
+      );
     }
 
     this.audio.playEnemyVocal(enemy.type, 'hurt');
@@ -1763,7 +2609,11 @@ export class NukeGameEngine {
       this.phase = 'gameover';
       this.input.clearMovementAndMouse();
       this.activeHazard = 'none';
+      this.underwater = false;
+      this.headSubmerged = false;
+      this.resetRampage();
       this.audio.setJetpackSound(false);
+      this.audio.setUnderwater(false);
       if (document.pointerLockElement) {
         document.exitPointerLock?.();
       }
@@ -1822,7 +2672,11 @@ export class NukeGameEngine {
       this.phase = 'gameover';
       this.input.clearMovementAndMouse();
       this.activeHazard = 'none';
+      this.underwater = false;
+      this.headSubmerged = false;
+      this.resetRampage();
       this.audio.setJetpackSound(false);
+      this.audio.setUnderwater(false);
       if (document.pointerLockElement) {
         document.exitPointerLock?.();
       }
@@ -1830,6 +2684,39 @@ export class NukeGameEngine {
     } else if (this.health <= 30 && this.lowHealthQuipArmed) {
       this.lowHealthQuipArmed = false;
       this.quips.trigger('low_health');
+    }
+    this.emitHud();
+  }
+
+  private applyDrowningDamage(amount: number): void {
+    if (this.phase !== 'playing' || amount <= 0) return;
+    // Drowning bypasses ballistic armor directly to health
+    this.health = Math.max(0, this.health - amount);
+    this.damageFlash = Math.min(0.68, this.damageFlash + 0.28);
+    this.cameraShake.addImpact(0.18);
+    this.audio.playDrowningGasp();
+
+    if (this.onPlayerDamage) {
+      this.onPlayerDamage({
+        severity: 0.32,
+        hitSide: 0,
+        healthRatio: this.health / Math.max(1, this.maxHealth),
+      });
+    }
+
+    if (this.health <= 0) {
+      this.phase = 'gameover';
+      this.input.clearMovementAndMouse();
+      this.activeHazard = 'none';
+      this.underwater = false;
+      this.headSubmerged = false;
+      this.resetRampage();
+      this.audio.setJetpackSound(false);
+      this.audio.setUnderwater(false);
+      if (document.pointerLockElement) {
+        document.exitPointerLock?.();
+      }
+      this.showToast('Drowned in the deep!');
     }
     this.emitHud();
   }
@@ -1900,11 +2787,15 @@ export class NukeGameEngine {
     hitEnemy?: EnemyEntity;
     hitBarrel?: BarrelEntity;
     hitSecret?: SecretPanelEntity;
+    hitDestructible?: DestructiblePropEntity;
+    hitTripbomb?: TripbombEntity;
   } {
     let bestT = maxDist;
     let hitEnemy: EnemyEntity | undefined;
     let hitBarrel: BarrelEntity | undefined;
     let hitSecret: SecretPanelEntity | undefined;
+    let hitDestructible: DestructiblePropEntity | undefined;
+    let hitTripbomb: TripbombEntity | undefined;
 
     // Ground plane check
     if (dir.y < -0.001) {
@@ -1912,17 +2803,67 @@ export class NukeGameEngine {
       if (tg > 0 && tg < bestT) bestT = tg;
     }
 
-    // Wall colliders (detect secret vent hits cleanly)
+    // Wall colliders (detect secret vent & destructible hits cleanly)
     for (const col of this.level.colliders) {
       if (col.maxY <= col.minY) continue;
       const t = this.rayIntersectsAABB(ox, oy, oz, dir.x, dir.y, dir.z, col, bestT);
       if (t > 0 && t < bestT) {
         bestT = t;
         hitSecret = undefined;
-        if (col.tag && col.tag.startsWith('secret:')) {
-          const sid = col.tag.slice(7);
-          hitSecret = this.level.secrets.find((s) => s.id === sid && !s.opened);
+        hitDestructible = undefined;
+        if (col.tag) {
+          if (col.tag.startsWith('secret:')) {
+            const sid = col.tag.slice(7);
+            for (let si = 0; si < this.level.secrets.length; si++) {
+              const s = this.level.secrets[si];
+              if (s.id === sid && !s.opened) {
+                hitSecret = s;
+                break;
+              }
+            }
+          } else if (col.tag.startsWith('destructible:')) {
+            const did = col.tag.slice(13);
+            for (let di = 0; di < this.level.destructibles.length; di++) {
+              const d = this.level.destructibles[di];
+              if (d.id === did && !d.destroyed) {
+                hitDestructible = d;
+                break;
+              }
+            }
+          }
         }
+      }
+    }
+
+    // Non-collider destructibles (fire hydrants, streetlamp globes)
+    for (let di = 0; di < this.level.destructibles.length; di++) {
+      const d = this.level.destructibles[di];
+      if (d.destroyed || d.collider) continue;
+      const t = this.rayIntersectsAABB(ox, oy, oz, dir.x, dir.y, dir.z, d.bounds, bestT);
+      if (t > 0 && t < bestT) {
+        bestT = t;
+        hitDestructible = d;
+        hitSecret = undefined;
+      }
+    }
+
+    // Active Laser Tripbombs
+    for (let ti = 0; ti < this.tripbombs.length; ti++) {
+      const tb = this.tripbombs[ti];
+      _tripbombBox.minX = tb.x - 0.24;
+      _tripbombBox.maxX = tb.x + 0.24;
+      _tripbombBox.minY = tb.y - 0.22;
+      _tripbombBox.maxY = tb.y + 0.22;
+      _tripbombBox.minZ = tb.z - 0.24;
+      _tripbombBox.maxZ = tb.z + 0.24;
+      const t = this.rayIntersectsAABB(ox, oy, oz, dir.x, dir.y, dir.z, _tripbombBox, bestT);
+      if (t > 0 && t < bestT) {
+        bestT = t;
+        hitTripbomb = tb;
+        hitBarrel = undefined;
+        hitEnemy = undefined;
+        hitSecret = undefined;
+        hitDestructible = undefined;
       }
     }
 
@@ -1941,8 +2882,10 @@ export class NukeGameEngine {
       if (t > 0 && t < bestT) {
         bestT = t;
         hitBarrel = b;
+        hitTripbomb = undefined;
         hitEnemy = undefined;
         hitSecret = undefined;
+        hitDestructible = undefined;
       }
     }
 
@@ -1953,7 +2896,7 @@ export class NukeGameEngine {
       const box: AABBCollider = {
         minX: e.x - r,
         maxX: e.x + r,
-        minY: e.y + (e.type === 'octabrain' ? 0.9 : 0),
+        minY: e.y + (e.type === 'octabrain' || e.type === 'commander' ? 0.9 : 0),
         maxY: e.y + e.height + 0.15,
         minZ: e.z - r,
         maxZ: e.z + r,
@@ -1963,12 +2906,14 @@ export class NukeGameEngine {
         bestT = t;
         hitEnemy = e;
         hitBarrel = undefined;
+        hitTripbomb = undefined;
         hitSecret = undefined;
+        hitDestructible = undefined;
       }
     }
 
     _vecC.set(ox + dir.x * bestT, oy + dir.y * bestT, oz + dir.z * bestT);
-    return { point: _vecC.clone(), hitEnemy, hitBarrel, hitSecret };
+    return { point: _vecC.clone(), hitEnemy, hitBarrel, hitSecret, hitDestructible, hitTripbomb };
   }
 
   private hasLineOfSight(x1: number, y1: number, z1: number, x2: number, y2: number, z2: number): boolean {
@@ -2063,10 +3008,159 @@ export class NukeGameEngine {
       triggerExplosion: (x, y, z, radius, maxDamage, fromPlayer) =>
         this.triggerExplosion(x, y, z, radius, maxDamage, fromPlayer),
       triggerSectorComplete: () => this.triggerSectorComplete(),
+      activateCameraRadar: (durationSeconds) => this.activateCameraRadar(durationSeconds),
+      isCameraRadarActive: () => this.enemyScanTimer > 0,
+      collectInventoryItem: (type) => this.collectInventoryItem(type),
+      isExitLockedByBoss: () => this.isBossAlive(),
     };
   }
 
+  private setNightVisionVisual(active: boolean): void {
+    this.renderer.toneMappingExposure = active ? 1.95 : 1.12;
+    if (this.hemiLight) {
+      this.hemiLight.intensity = active ? 1.75 : 0.92;
+    }
+  }
+
+  private cycleInventoryItem(dir: -1 | 1): void {
+    if (this.phase !== 'playing') return;
+    this.inventory.cycle(dir);
+    this.audio.playInventoryCycle();
+    this.emitHud();
+  }
+
+  private useActiveInventoryItem(): void {
+    if (this.phase !== 'playing') return;
+    const outcome = this.inventory.useActive({
+      health: this.health,
+      maxHealth: this.maxHealth,
+      playerX: this.playerX,
+      playerY: this.playerY,
+      playerZ: this.playerZ,
+      playerYaw: this.playerYaw,
+      healPlayer: (newHealth) => {
+        this.health = newHealth;
+        this.pickupFlash = 0.45;
+        if (newHealth > 45) {
+          this.lowHealthQuipArmed = true;
+        }
+        this.audio.playPickup(false);
+      },
+      onDeployHolo: (x, y, z, yaw) => {
+        if (!this.holoDecoyMesh) {
+          this.holoDecoyMesh = createHoloDecoyModel();
+          this.dynamicGroup.add(this.holoDecoyMesh);
+        }
+        this.holoDecoyMesh.position.set(x, y, z);
+        this.holoDecoyMesh.rotation.y = yaw;
+        this.holoDecoyMesh.visible = true;
+        this.audio.playHoloDeploy();
+        this.spawnParticles(x, y + 1.0, z, 0x22d3ee, 14, 5.2);
+      },
+      onNightVisionChanged: (active) => {
+        this.setNightVisionVisual(active);
+        this.audio.playNightVisionToggle(active);
+      },
+      onJetpackToggled: (armed) => {
+        this.audio.playWeaponSwitch();
+        if (!armed) {
+          this.jetpackActive = false;
+          this.audio.setJetpackSound(false);
+        }
+      },
+      onScubaToggled: () => {
+        this.audio.playWeaponSwitch();
+      },
+      showToast: (msg) => this.showToast(msg),
+    });
+
+    if (outcome === 'empty') {
+      this.audio.playEmptyClick();
+      this.quips.trigger('item_empty');
+    } else if (outcome === 'used' || outcome === 'toggled_on') {
+      this.quips.trigger('item_use');
+    }
+    this.emitHud();
+  }
+
+  private collectInventoryItem(type: PickupType): string | null {
+    if (type === 'item_medkit') {
+      if (this.inventory.medkitCharge >= 100) return null;
+      const added = this.inventory.collectMedkitReserve(50);
+      return `Portable Medkit Reserve +${Math.round(added)}% (Use: ENT / G)`;
+    }
+    if (type === 'item_holo') {
+      if (this.inventory.holoCount >= 5) return null;
+      this.inventory.collectHoloDecoy(1);
+      return `Holo-Duke Decoy acquired! (${this.inventory.holoCount}/5)`;
+    }
+    if (type === 'item_nightvision') {
+      if (this.inventory.nightVisionBattery >= 100) return null;
+      const added = this.inventory.collectNightVisionBattery(60);
+      return `Night Vision Battery +${Math.round(added)}%`;
+    }
+    if (type === 'item_jetpack') {
+      if (this.inventory.jetpackFuel >= 100) return null;
+      const added = this.inventory.collectJetpackFuel(60);
+      return `Jetpack Fuel Tank +${Math.round(added)}% (Toggle: ENT / G)`;
+    }
+    if (type === 'item_scuba') {
+      if (this.inventory.scubaCharge >= 100) return null;
+      const added = this.inventory.collectScuba(100);
+      return `Scuba Gear Tank +${Math.round(added)}% O2 (Auto/Toggle: ENT / G)`;
+    }
+    return null;
+  }
+
+  private onNightVisionDepleted = (): void => {
+    this.setNightVisionVisual(false);
+    this.audio.playNightVisionToggle(false);
+    this.showToast('Night Vision battery depleted!');
+    this.quips.trigger('item_empty');
+  };
+
+  private onHoloExpired = (): void => {
+    if (this.holoDecoyMesh) {
+      this.holoDecoyMesh.visible = false;
+      this.spawnParticles(
+        this.inventory.holoDecoy.x,
+        this.inventory.holoDecoy.y + 1.0,
+        this.inventory.holoDecoy.z,
+        0x22d3ee,
+        10,
+        4.2,
+      );
+    }
+  };
+
+  private onJetpackDepleted = (): void => {
+    this.jetpackActive = false;
+    this.audio.setJetpackSound(false);
+    this.showToast('Jetpack fuel tank depleted!');
+    this.quips.trigger('item_empty');
+  };
+
+  private onScubaDepleted = (): void => {
+    this.showToast('Scuba tank depleted — surface for air!');
+    this.quips.trigger('drowning', { force: true });
+  };
+
+  private activateCameraRadar(durationSeconds: number): number {
+    this.enemyScanTimer = Math.max(this.enemyScanTimer, durationSeconds);
+    let aliveCount = 0;
+    for (let i = 0; i < this.enemies.length; i++) {
+      if (this.enemies[i].state !== 'dead') aliveCount++;
+    }
+    this.emitHud();
+    return aliveCount;
+  }
+
   private getEnemyAIContext(): EnemyAIContext {
+    _decoyTarget.active = this.inventory.holoDecoy.active;
+    _decoyTarget.x = this.inventory.holoDecoy.x;
+    _decoyTarget.y = this.inventory.holoDecoy.y;
+    _decoyTarget.z = this.inventory.holoDecoy.z;
+
     return {
       enemies: this.enemies,
       barrels: this.barrels,
@@ -2085,6 +3179,7 @@ export class NukeGameEngine {
       playerVx: this.playerVx,
       playerVy: this.playerVy,
       playerVz: this.playerVz,
+      decoyTarget: _decoyTarget,
       hasLineOfSight: (x1, y1, z1, x2, y2, z2) => this.hasLineOfSight(x1, y1, z1, x2, y2, z2),
       resolveHorizontalCollision: (x, z, footY, radius, height) =>
         this.resolveHorizontalCollision(x, z, footY, radius, height),
@@ -2096,6 +3191,24 @@ export class NukeGameEngine {
       spawnParticles: (x, y, z, colorHex, count, speed) =>
         this.spawnParticles(x, y, z, colorHex, count, speed),
       spawnTracer: (start, end, colorHex) => this.spawnTracer(start, end, colorHex),
+      damageEnemyFromInfight: (victim, attacker, amount) => {
+        this.damageEnemy(victim, amount, 0, 0, false);
+        if (victim.type !== 'boss') {
+          provokeEnemyInfight(this.enemies, victim, attacker.id);
+        }
+      },
+      damageEnemyByWater: (enemy, amount) => {
+        return this.damageEnemy(enemy, amount, 0, 0, false);
+      },
+      sampleWaterAt: (x, footY, z, eyeHeight) =>
+        this.waterZones.sampleAt(x, footY, z, eyeHeight),
+      isDeepWaterAt: (x, z, minDepth = 1.35) =>
+        this.waterZones.isDeepWaterAt(x, z, minDepth),
+      spawnEnemy: (type, x, y, z) => this.spawnEnemyInstance(type, x, y, z),
+      triggerExplosion: (x, y, z, radius, maxDamage, fromPlayer, ownerEnemyId) =>
+        this.triggerExplosion(x, y, z, radius, maxDamage, fromPlayer, ownerEnemyId),
+      spawnShockwave: (x, y, z, maxRadius) => this.spawnShockwave(x, y, z, maxRadius),
+      showToast: (msg) => this.showToast(msg),
     };
   }
 
@@ -2104,8 +3217,10 @@ export class NukeGameEngine {
     this.quips.trigger('exit_level', { force: true });
     this.score += 500 + this.health * 5;
     this.automapOpen = false;
+    this.resetRampage();
     this.input.clearMovementAndMouse();
     this.audio.setJetpackSound(false);
+    this.audio.setUnderwater(false);
     if (document.pointerLockElement) {
       document.exitPointerLock?.();
     }
@@ -2117,7 +3232,9 @@ export class NukeGameEngine {
   // PHYSICS & COLLISION
   // ===========================================================================
   private getFloorHeightAt(x: number, z: number, currentFootY: number): number {
-    let bestY = 0;
+    let bestY = -Infinity;
+    let hasRecessed = false;
+    let hasNonRecessedAtZero = false;
     for (const f of this.level.floorZones) {
       if (x >= f.minX && x <= f.maxX && z >= f.minZ && z <= f.maxZ) {
         let fy = f.y;
@@ -2128,12 +3245,22 @@ export class NukeGameEngine {
           const t = THREE.MathUtils.clamp((z - f.minZ) / Math.max(0.001, f.maxZ - f.minZ), 0, 1);
           fy = THREE.MathUtils.lerp(f.yStart, f.yEnd, t);
         }
+        if (f.recessedFloor) {
+          hasRecessed = true;
+        } else if (Math.abs(fy) < 0.05) {
+          hasNonRecessedAtZero = true;
+        }
         if (fy <= currentFootY + 0.72 && fy > bestY) {
           bestY = fy;
         }
       }
     }
-    return bestY;
+    if (!hasRecessed || hasNonRecessedAtZero) {
+      if (0 <= currentFootY + 0.72 && 0 > bestY) {
+        bestY = 0;
+      }
+    }
+    return Number.isFinite(bestY) ? bestY : 0;
   }
 
   private getCeilingHeightAt(x: number, z: number, footY: number, radius = 0.5): number {
@@ -2213,6 +3340,8 @@ export class NukeGameEngine {
     this.hazardZones.update(dt, (x, y, z, colorHex, count, speed) => {
       this.spawnParticles(x, y, z, colorHex, count, speed);
     });
+    // Animated water volumes & rising underwater bubbles
+    this.waterZones.update(dt);
     const flash = Math.sin(this.titleTime * 11) > 0;
     if (this.level.policeLights[0]) this.level.policeLights[0].intensity = flash ? 11 : 1.5;
     if (this.level.policeLights[1]) this.level.policeLights[1].intensity = flash ? 1.5 : 11;
@@ -2234,10 +3363,10 @@ export class NukeGameEngine {
       const cy = orb.baseY + Math.sin(this.titleTime * 0.35) * 1.1;
       this.camera.position.set(cx, cy, cz);
       this.camera.lookAt(tgt.x, tgt.y, tgt.z);
-      // Keep 2.5D enemy sprites facing the panning title camera cleanly
+      // Keep 2.5D enemy sprites facing the panning title camera cleanly with 8-way atlas views
       for (const e of this.enemies) {
         if (e.state !== 'dead') {
-          e.rig.root.rotation.y = Math.atan2(cx - e.x, cz - e.z);
+          updateEnemySpriteView(e, cx, cz, 0, dt);
         }
       }
       this.emitWeaponOverlay(0, 0);
@@ -2280,6 +3409,22 @@ export class NukeGameEngine {
         this.secretBanner = null;
       }
     }
+    if (this.rampageActive) {
+      this.rampageTimer -= dt;
+      if (this.rampageTimer <= 0) {
+        this.resetRampage();
+        this.emitHud();
+      }
+    } else if (this.rampageWindowTimer > 0) {
+      this.rampageWindowTimer -= dt;
+      if (this.rampageWindowTimer <= 0) {
+        this.rampageStreak = 0;
+      }
+    }
+
+    if (this.enemyScanTimer > 0) {
+      this.enemyScanTimer = Math.max(0, this.enemyScanTimer - dt);
+    }
 
     // Continuous fire for held mouse / J key (skip continuous auto-retrigger for Pipe Bomb detonator)
     if ((this.input.mouseDownLeft || this.input.keysHeld.has('KeyJ')) && this.activeWeapon !== 'pipebomb') {
@@ -2288,14 +3433,34 @@ export class NukeGameEngine {
 
     const interactCtx = this.getInteractablesContext();
     updateDoorAndSecrets(interactCtx, dt);
+    updateInteractables(interactCtx, dt);
 
+    this.updateMovingPlatformsAndRiders(dt);
     this.updatePlayerMovement(dt);
+    this.inventory.update(
+      dt,
+      this.grounded,
+      this.jetpackActive,
+      this.headSubmerged,
+      this.onNightVisionDepleted,
+      this.onHoloExpired,
+      this.onJetpackDepleted,
+      this.onScubaDepleted,
+    );
+    this.updateUnderwaterOxygen(dt);
+    if (this.holoDecoyMesh && this.inventory.holoDecoy.active) {
+      this.holoDecoyMesh.rotation.y += dt * 1.45;
+      this.holoDecoyMesh.position.y =
+        this.inventory.holoDecoy.y + Math.sin(this.titleTime * 4.5) * 0.04;
+    }
+    this.updateShrunkStomp();
     this.updateViewmodel(dt);
     updateEnemiesAI(this.getEnemyAIContext(), dt);
     updateBarrels(interactCtx, dt);
     this.updateHazardZones(dt);
     this.updateProjectiles(dt);
     this.updatePipeBombs(dt);
+    this.updateTripbombs(dt);
     updatePickups(interactCtx);
     updateInteractPrompt(interactCtx);
     this.updateFX(dt);
@@ -2307,6 +3472,144 @@ export class NukeGameEngine {
     if (this.hudEmitAccum >= hudInterval) {
       this.hudEmitAccum = 0;
       this.emitHud();
+    }
+  }
+
+  private updateMovingPlatformsAndRiders(dt: number): void {
+    const plats = this.level.platforms;
+    if (plats.length === 0) return;
+
+    if (this.trainHazardCooldown > 0) {
+      this.trainHazardCooldown = Math.max(0, this.trainHazardCooldown - dt);
+    }
+
+    let playerRidingIdx = -1;
+    for (let i = 0; i < plats.length; i++) {
+      if (isEntityOnPlatform(this.playerX, this.playerY, this.playerZ, plats[i])) {
+        playerRidingIdx = i;
+        break;
+      }
+    }
+
+    const enemyCount = Math.min(this.enemies.length, this.enemyRidingPlatformBuffer.length);
+    for (let j = 0; j < enemyCount; j++) {
+      this.enemyRidingPlatformBuffer[j] = -1;
+      const e = this.enemies[j];
+      if (e.state === 'dead' || e.type === 'octabrain' || e.type === 'commander') continue;
+      for (let i = 0; i < plats.length; i++) {
+        if (isEntityOnPlatform(e.x, e.y, e.z, plats[i])) {
+          this.enemyRidingPlatformBuffer[j] = i;
+          break;
+        }
+      }
+    }
+
+    this.platformCallbacks.playerX = this.playerX;
+    this.platformCallbacks.playerY = this.playerY;
+    this.platformCallbacks.playerZ = this.playerZ;
+    this.platformCallbacks.playerGrounded = this.grounded;
+    this.platformCallbacks.time = this.titleTime;
+
+    updatePlatforms(plats, dt, this.platformCallbacks);
+
+    if (playerRidingIdx >= 0) {
+      const rp = plats[playerRidingIdx];
+      if (rp.dy > 0) {
+        const ceilCheck = this.getCeilingHeightAt(
+          this.playerX,
+          this.playerZ,
+          this.playerY + rp.dy,
+          0.48,
+        );
+        if (this.playerY + rp.dy + this.currentPlayerHeight > ceilCheck - 0.04) {
+          reversePlatform(rp);
+          this.playerY = Math.max(0, ceilCheck - this.currentPlayerHeight - 0.04);
+          this.audio.playEmptyClick();
+        } else {
+          this.playerY += rp.dy;
+        }
+      } else {
+        this.playerY += rp.dy;
+      }
+      this.playerX += rp.dx;
+      this.playerZ += rp.dz;
+      if (rp.dx !== 0 || rp.dz !== 0) {
+        const [rx, rz] = this.resolveHorizontalCollision(
+          this.playerX,
+          this.playerZ,
+          this.playerY,
+          PLAYER_RADIUS,
+          this.currentPlayerHeight,
+        );
+        this.playerX = rx;
+        this.playerZ = rz;
+      }
+    }
+
+    // Crush / obstruction safety for descending elevators & moving train impact hazard
+    for (let i = 0; i < plats.length; i++) {
+      const plat = plats[i];
+      if (!plat.isTrain && plat.dy < 0 && i !== playerRidingIdx) {
+        const dc = plat.deckCollider;
+        if (
+          this.playerX >= dc.minX - PLAYER_RADIUS * 0.85 &&
+          this.playerX <= dc.maxX + PLAYER_RADIUS * 0.85 &&
+          this.playerZ >= dc.minZ - PLAYER_RADIUS * 0.85 &&
+          this.playerZ <= dc.maxZ + PLAYER_RADIUS * 0.85 &&
+          dc.minY >= this.playerY + 0.3 &&
+          dc.minY <= this.playerY + this.currentPlayerHeight + 0.12
+        ) {
+          reversePlatform(plat);
+          this.audio.playEmptyClick();
+          this.showToast('Lift obstructed — step clear!');
+        }
+      }
+
+      if (
+        plat.isTrain &&
+        i !== playerRidingIdx &&
+        Math.abs(plat.vz) > 1.2 &&
+        this.trainHazardCooldown <= 0
+      ) {
+        const hw = (plat.bumperHalfW ?? 2.65) + PLAYER_RADIUS * 0.7;
+        const hd = (plat.bumperHalfD ?? 5.65) + PLAYER_RADIUS * 0.7;
+        const minY = plat.bumperMinY ?? 0.1;
+        const maxY = plat.bumperMaxY ?? 3.45;
+        if (
+          Math.abs(this.playerX - plat.x) <= hw &&
+          Math.abs(this.playerZ - plat.z) <= hd &&
+          this.playerY < maxY &&
+          this.playerY + this.currentPlayerHeight > minY
+        ) {
+          this.trainHazardCooldown = 0.75;
+          this.audio.playTrainImpact();
+          const pushDirX = this.playerX >= plat.x ? 1 : -1;
+          const pushDirZ = plat.vz >= 0 ? 1 : -1;
+          this.playerVx += pushDirX * 11.5;
+          this.playerVz += pushDirZ * 9.5;
+          this.playerVy = Math.max(this.playerVy, 4.5);
+          this.grounded = false;
+          this.damagePlayer(35, plat.x, plat.z, 0.55);
+          this.showToast('STRUCK BY METRO EXPRESS!');
+        }
+      }
+    }
+
+    // Sync riding enemies
+    for (let j = 0; j < enemyCount; j++) {
+      const pIdx = this.enemyRidingPlatformBuffer[j];
+      if (pIdx < 0) continue;
+      const e = this.enemies[j];
+      const ep = plats[pIdx];
+      e.x += ep.dx;
+      e.y += ep.dy;
+      e.z += ep.dz;
+      if (ep.dx !== 0 || ep.dz !== 0) {
+        const [ex, ez] = this.resolveHorizontalCollision(e.x, e.z, e.y, e.radius, e.height);
+        e.x = ex;
+        e.z = ez;
+      }
+      e.rig.root.position.set(e.x, e.y, e.z);
     }
   }
 
@@ -2358,9 +3661,26 @@ export class NukeGameEngine {
       THREE.MathUtils.lerp(PLAYER_STAND_EYE, PLAYER_CROUCH_EYE, this.crouchBlend),
     );
 
+    // Sample water volume before movement integration
+    const waterSample = this.waterZones.sampleAt(
+      this.playerX,
+      this.playerY,
+      this.playerZ,
+      this.currentEyeHeight,
+    );
+    const wasInWater = this.underwater;
+    this.underwater = waterSample.inWater;
+    this.headSubmerged = waterSample.headSubmerged;
+    this.audio.setUnderwater(this.headSubmerged);
+
+    if (!wasInWater && this.underwater && Math.abs(this.playerVy) > 1.4) {
+      this.audio.playSplash(Math.abs(this.playerVy) > 4.5);
+      this.spawnParticles(this.playerX, waterSample.surfaceY + 0.08, this.playerZ, 0xbae6fd, 12, 4.6);
+    }
+
     const sprinting = (keys.has('ShiftLeft') || keys.has('ShiftRight')) && this.crouchBlend < 0.35;
-    const standSpeed = sprinting ? 12.2 : 8.6;
-    const maxSpeed = THREE.MathUtils.lerp(standSpeed, 5.0, this.crouchBlend);
+    const baseStandSpeed = this.underwater ? (sprinting ? 6.6 : 5.4) : sprinting ? 12.2 : 8.6;
+    const maxSpeed = THREE.MathUtils.lerp(baseStandSpeed, this.underwater ? 4.2 : 5.0, this.crouchBlend);
 
     // Forward & right vectors in XZ plane
     _dir.set(-Math.sin(this.playerYaw), 0, -Math.cos(this.playerYaw));
@@ -2374,44 +3694,76 @@ export class NukeGameEngine {
       wishZ = (wishZ / wishLen) * maxSpeed;
     }
 
-    const accel = this.grounded ? 14 : 6;
+    const accel = this.underwater ? 7.5 : this.grounded ? 14 : 6;
     this.playerVx = THREE.MathUtils.damp(this.playerVx, wishX, accel, dt);
     this.playerVz = THREE.MathUtils.damp(this.playerVz, wishZ, accel, dt);
 
-    // Jump & Jetpack Boost (respecting low crawl-shaft ceilings)
+    // Jump, Swimming Ascend/Descend, & Jetpack Boost
     const jumpHeld = keys.has('Space');
     const jumpJustPressed = jumpHeld && !this.jumpHeldPrev;
     this.jumpHeldPrev = jumpHeld;
 
     const headroomGap = ceilBefore - (this.playerY + this.currentPlayerHeight);
-    if (jumpJustPressed && this.grounded && headroomGap > 0.25) {
-      if (this.crouchToggled && hasStandingHeadroom) {
-        this.crouchToggled = false;
-      }
-      this.playerVy = 8.4;
-      this.grounded = false;
-      this.audio.playJump();
-    }
 
-    if (jumpHeld && !this.grounded && this.playerVy < 5.5 && this.jetpackFuel > 2 && headroomGap > 0.18) {
-      this.jetpackActive = true;
-      this.playerVy = Math.min(7.0, this.playerVy + 28 * dt);
-      this.jetpackFuel = Math.max(0, this.jetpackFuel - 34 * dt);
-      this.audio.setJetpackSound(true);
-    } else {
+    if (this.underwater) {
       this.jetpackActive = false;
       this.audio.setJetpackSound(false);
-      if (this.grounded) {
-        this.jetpackFuel = Math.min(100, this.jetpackFuel + 24 * dt);
-      }
-    }
-    if (this.jetpackActive && !this.wasJetpackActive) {
-      this.quips.trigger('jetpack');
-    }
-    this.wasJetpackActive = this.jetpackActive;
+      this.wasJetpackActive = false;
 
-    // Gravity
-    this.playerVy -= 22.0 * dt;
+      if (jumpHeld && headroomGap > 0.14) {
+        // Near water surface, give a crisp boost to hop out onto ledges/steps
+        const nearSurface = this.playerY + 0.55 >= waterSample.surfaceY;
+        const targetClimb = nearSurface ? 6.4 : 4.5;
+        this.playerVy = THREE.MathUtils.damp(this.playerVy, targetClimb, 10, dt);
+      } else if (crouchHeld) {
+        this.playerVy = THREE.MathUtils.damp(this.playerVy, -4.5, 10, dt);
+      } else {
+        // Gentle sink/buoyancy & reduced water gravity
+        this.playerVy -= 3.6 * dt;
+        this.playerVy = THREE.MathUtils.damp(this.playerVy, -0.55, 3.2, dt);
+      }
+
+      if (this.headSubmerged) {
+        this.underwaterBubbleTimer -= dt;
+        if (this.underwaterBubbleTimer <= 0) {
+          this.underwaterBubbleTimer = 0.85 + Math.random() * 0.55;
+          this.audio.playUnderwaterBubble();
+        }
+      }
+    } else {
+      if (jumpJustPressed && this.grounded && headroomGap > 0.25) {
+        if (this.crouchToggled && hasStandingHeadroom) {
+          this.crouchToggled = false;
+        }
+        this.playerVy = 8.4;
+        this.grounded = false;
+        this.audio.playJump();
+      }
+
+      if (
+        jumpHeld &&
+        !this.grounded &&
+        this.inventory.jetpackArmed &&
+        this.playerVy < 5.5 &&
+        this.inventory.jetpackFuel > 2 &&
+        headroomGap > 0.18
+      ) {
+        this.jetpackActive = true;
+        this.playerVy = Math.min(7.0, this.playerVy + 28 * dt);
+        this.audio.setJetpackSound(true);
+      } else {
+        this.jetpackActive = false;
+        this.audio.setJetpackSound(false);
+      }
+      if (this.jetpackActive && !this.wasJetpackActive) {
+        this.quips.trigger('jetpack');
+      }
+      this.wasJetpackActive = this.jetpackActive;
+
+      // Gravity
+      this.playerVy -= 22.0 * dt;
+    }
+
     this.playerY += this.playerVy * dt;
 
     // Horizontal move + smooth wall sliding
@@ -2438,7 +3790,7 @@ export class NukeGameEngine {
     // Ground & Ramp snap + synced camera & weapon landing compression
     const floorY = this.getFloorHeightAt(this.playerX, this.playerZ, this.playerY);
     if (this.playerY <= floorY) {
-      if (!this.wasGrounded && this.playerVy < -3.5) {
+      if (!this.wasGrounded && !this.underwater && this.playerVy < -3.5) {
         this.audio.playLand();
         const impact = THREE.MathUtils.clamp(-this.playerVy / 16, 0.2, 1.0);
         this.weaponLandDip = Math.max(this.weaponLandDip, impact * 0.095);
@@ -2447,7 +3799,7 @@ export class NukeGameEngine {
       this.playerY = floorY;
       this.playerVy = 0;
       this.grounded = true;
-    } else if (this.grounded && this.playerY - floorY < 0.35 && this.playerVy <= 0) {
+    } else if (this.grounded && !this.underwater && this.playerY - floorY < 0.35 && this.playerVy <= 0) {
       // Smoothly glue to downward ramps
       this.playerY = floorY;
       this.playerVy = 0;
@@ -2491,6 +3843,41 @@ export class NukeGameEngine {
     this.headBobRoll = Math.cos(this.walkBobPhase) * 0.012 * this.headBobAmount;
   }
 
+  private updateUnderwaterOxygen(dt: number): void {
+    if (this.headSubmerged) {
+      if (!this.inventory.scubaActive && this.inventory.scubaCharge > 1) {
+        this.inventory.scubaActive = true;
+        this.inventory.syncSnapshots();
+        this.audio.playWeaponSwitch();
+        this.showToast(`Scuba Gear AUTO-ENGAGED (${Math.round(this.inventory.scubaCharge)}% O2)`);
+      }
+
+      if (this.inventory.scubaActive && this.inventory.scubaCharge > 0) {
+        this.oxygen = Math.min(100, this.oxygen + 14 * dt);
+        this.drowningTickTimer = 0.35;
+      } else {
+        this.oxygen = Math.max(0, this.oxygen - 8.5 * dt);
+        if (this.oxygen <= 28 && this.drowningQuipArmed) {
+          this.drowningQuipArmed = false;
+          this.quips.trigger('drowning', { force: true });
+        }
+        if (this.oxygen <= 0) {
+          this.drowningTickTimer -= dt;
+          if (this.drowningTickTimer <= 0) {
+            this.drowningTickTimer = 0.95;
+            this.applyDrowningDamage(8);
+          }
+        }
+      }
+    } else {
+      this.oxygen = Math.min(100, this.oxygen + 30 * dt);
+      if (this.oxygen > 55) {
+        this.drowningQuipArmed = true;
+      }
+      this.drowningTickTimer = 0.35;
+    }
+  }
+
   private updateViewmodel(dt: number): void {
     this.weaponRecoil = THREE.MathUtils.damp(this.weaponRecoil, 0, 14, dt);
     this.weaponSwapOffset = THREE.MathUtils.damp(this.weaponSwapOffset, 0, 12, dt);
@@ -2505,6 +3892,8 @@ export class NukeGameEngine {
       pipebomb: 0.9,
       freezer: 1.12,
       devastator: 1.26,
+      shrinker: 1.05,
+      tripbomb: 0.85,
     };
     const weight = weightMap[this.activeWeapon];
 
@@ -2800,13 +4189,32 @@ export class NukeGameEngine {
         }
       } else if (p.kind === 'bio_spike') {
         p.mesh.rotation.y += dt * 16;
+      } else if (p.kind === 'shrinker') {
+        p.mesh.rotation.z += dt * 12;
+        p.mesh.rotation.x += dt * 5;
+        if (Math.random() < 0.6) {
+          this.spawnParticles(p.x, p.y, p.z, 0x10b981, 1, 1.5);
+        }
+      } else if (p.kind === 'enemy_grenade') {
+        p.mesh.rotation.x += dt * 9;
+        p.mesh.rotation.z += dt * 6;
+        if (p.fuseTimer !== undefined) {
+          p.fuseTimer -= dt;
+        }
+      } else if (p.kind === 'boss_plasma') {
+        p.mesh.rotation.y += dt * 10;
+        if (Math.random() < 0.55) {
+          this.spawnParticles(p.x, p.y, p.z, 0xf59e0b, 1, 1.8);
+        }
       }
 
-      let hit = p.life <= 0;
+      let hit = p.life <= 0 || (p.kind === 'enemy_grenade' && (p.fuseTimer ?? 1) <= 0);
       let hitEnemy: EnemyEntity | undefined;
       let hitBarrel: BarrelEntity | undefined;
+      let hitDestructible: DestructiblePropEntity | undefined;
+      let hitTripbomb: TripbombEntity | undefined;
 
-      // Ground bounce (Freezethrower cryo bolts & buckshot ricochets)
+      // Ground bounce (Freezethrower cryo bolts, buckshot ricochets & bouncing enemy grenades)
       if (!hit && p.y <= 0.08) {
         if ((p.kind === 'freezer' || p.kind === 'buckshot') && p.bouncesLeft > 0) {
           p.y = 0.09;
@@ -2816,12 +4224,25 @@ export class NukeGameEngine {
           if (p.kind === 'buckshot') {
             this.audio.playRicochet(Math.hypot(this.playerX - p.x, this.playerZ - p.z));
           }
+        } else if (p.kind === 'enemy_grenade') {
+          p.y = 0.09;
+          if (p.bouncesLeft > 0 && Math.abs(p.vy) > 1.8) {
+            p.vy = Math.abs(p.vy) * 0.45;
+            p.vx *= 0.68;
+            p.vz *= 0.68;
+            p.bouncesLeft--;
+            this.audio.playGrenadeBounce();
+          } else {
+            p.vy = 0;
+            p.vx *= 0.88;
+            p.vz *= 0.88;
+          }
         } else {
           hit = true;
         }
       }
 
-      // Wall collision (with bounce reflection for Freezethrower & realistic buckshot ricochets!)
+      // Wall collision (with bounce reflection & destructible prop hits)
       if (!hit) {
         for (const col of this.level.colliders) {
           if (col.maxY <= col.minY) continue;
@@ -2833,8 +4254,24 @@ export class NukeGameEngine {
             p.z >= col.minZ &&
             p.z <= col.maxZ
           ) {
-            if ((p.kind === 'freezer' || p.kind === 'buckshot') && p.bouncesLeft > 0) {
-              const damp = p.kind === 'freezer' ? 1.0 : 0.72;
+            if (col.tag && col.tag.startsWith('destructible:')) {
+              const did = col.tag.slice(13);
+              for (let di = 0; di < this.level.destructibles.length; di++) {
+                const d = this.level.destructibles[di];
+                if (d.id === did && !d.destroyed) {
+                  hitDestructible = d;
+                  break;
+                }
+              }
+            }
+
+            if (
+              (p.kind === 'freezer' || p.kind === 'buckshot' || p.kind === 'enemy_grenade') &&
+              p.bouncesLeft > 0 &&
+              !(hitDestructible && hitDestructible.kind === 'glass')
+            ) {
+              const damp =
+                p.kind === 'freezer' ? 1.0 : p.kind === 'enemy_grenade' ? 0.52 : 0.72;
               if (prevX < col.minX || prevX > col.maxX) {
                 p.vx = -p.vx * damp;
                 p.x = prevX;
@@ -2846,13 +4283,66 @@ export class NukeGameEngine {
                 p.y = prevY;
               }
               p.bouncesLeft--;
-              this.spawnParticles(p.x, p.y, p.z, p.kind === 'freezer' ? 0x22d3ee : 0xfacc15, 5, 4.2);
+              if (hitDestructible && !hitDestructible.destroyed) {
+                damageDestructibleProp(
+                  this.getInteractablesContext(),
+                  hitDestructible,
+                  Math.max(8, p.damage),
+                  p.x,
+                  p.y,
+                  p.z,
+                );
+                hitDestructible = undefined;
+              }
+              this.spawnParticles(
+                p.x,
+                p.y,
+                p.z,
+                p.kind === 'freezer' ? 0x22d3ee : p.kind === 'enemy_grenade' ? 0xf59e0b : 0xfacc15,
+                5,
+                4.2,
+              );
               if (p.kind === 'buckshot') {
                 this.audio.playRicochet(Math.hypot(this.playerX - p.x, this.playerZ - p.z));
+              } else if (p.kind === 'enemy_grenade') {
+                this.audio.playGrenadeBounce();
               }
             } else {
               hit = true;
             }
+            break;
+          }
+        }
+      }
+
+      // Non-collider destructibles (hydrants & streetlamp globes)
+      if (!hit) {
+        for (let di = 0; di < this.level.destructibles.length; di++) {
+          const d = this.level.destructibles[di];
+          if (d.destroyed || d.collider) continue;
+          const b = d.bounds;
+          if (
+            p.x >= b.minX - 0.12 &&
+            p.x <= b.maxX + 0.12 &&
+            p.y >= b.minY - 0.12 &&
+            p.y <= b.maxY + 0.12 &&
+            p.z >= b.minZ - 0.12 &&
+            p.z <= b.maxZ + 0.12
+          ) {
+            hit = true;
+            hitDestructible = d;
+            break;
+          }
+        }
+      }
+
+      // Active Laser Tripbombs (can be triggered/detonated by gunfire or projectiles)
+      if (!hit) {
+        for (let ti = 0; ti < this.tripbombs.length; ti++) {
+          const tb = this.tripbombs[ti];
+          if (Math.hypot(p.x - tb.x, p.y - tb.y, p.z - tb.z) < 0.36) {
+            hit = true;
+            hitTripbomb = tb;
             break;
           }
         }
@@ -2879,54 +4369,129 @@ export class NukeGameEngine {
           }
         }
       } else if (!p.fromPlayer && !hit) {
-        const dPlayer = Math.hypot(p.x - this.playerX, p.z - this.playerZ);
-        const hitRad = p.kind === 'psi_ring' ? 0.92 : 0.68;
-        if (dPlayer < hitRad && p.y >= this.playerY && p.y <= this.playerY + this.currentPlayerHeight) {
-          hit = true;
-          const heavyBonus =
-            p.kind === 'psi_ring' ? 0.42 : p.kind === 'slug' ? 0.28 : 0;
-          this.damagePlayer(
-            p.damage,
-            p.x - p.vx * 0.08,
-            p.z - p.vz * 0.08,
-            heavyBonus,
-          );
-        } else if (
-          !p.whizzed &&
-          dPlayer < 1.95 &&
-          Math.abs(p.y - (this.playerY + this.currentEyeHeight * 0.9)) < 1.3 &&
-          (p.kind === 'buckshot' || p.kind === 'slug' || p.kind === 'laser_bolt' || p.kind === 'bio_spike')
-        ) {
-          // Supersonic near-miss bullet whiz past the player's ears!
-          p.whizzed = true;
-          this.audio.playBulletWhiz();
+        const hd = this.inventory.holoDecoy;
+        if (hd.active) {
+          const dHolo = Math.hypot(p.x - hd.x, p.z - hd.z);
+          if (dHolo < 0.72 && p.y >= hd.y && p.y <= hd.y + 1.95) {
+            hit = true;
+            this.spawnParticles(p.x, p.y, p.z, 0x22d3ee, 6, 4.8);
+          }
+        }
+        if (!hit && p.ownerEnemyId !== undefined && p.kind !== 'enemy_grenade') {
+          for (let ei = 0; ei < this.enemies.length; ei++) {
+            const e = this.enemies[ei];
+            if (e.state === 'dead' || e.id === p.ownerEnemyId) continue;
+            const dE = Math.hypot(p.x - e.x, p.z - e.z);
+            if (dE < e.radius + 0.32 && p.y >= e.y && p.y <= e.y + e.height + 0.2) {
+              hit = true;
+              this.damageEnemy(e, p.damage, p.vx * 0.08, p.vz * 0.08, false, p.x, p.y, p.z);
+              if (e.type !== 'boss') {
+                provokeEnemyInfight(this.enemies, e, p.ownerEnemyId);
+              }
+              break;
+            }
+          }
+        }
+        if (!hit) {
+          const dPlayer = Math.hypot(p.x - this.playerX, p.z - this.playerZ);
+          const hitRad = p.kind === 'psi_ring' ? 0.92 : p.kind === 'boss_plasma' ? 0.85 : 0.68;
+          if (dPlayer < hitRad && p.y >= this.playerY && p.y <= this.playerY + this.currentPlayerHeight) {
+            hit = true;
+            if (p.kind !== 'enemy_grenade') {
+              const heavyBonus =
+                p.kind === 'psi_ring' || p.kind === 'boss_plasma'
+                  ? 0.42
+                  : p.kind === 'slug'
+                    ? 0.28
+                    : 0;
+              this.damagePlayer(
+                p.damage,
+                p.x - p.vx * 0.08,
+                p.z - p.vz * 0.08,
+                heavyBonus,
+              );
+            }
+          } else if (
+            !p.whizzed &&
+            dPlayer < 1.95 &&
+            Math.abs(p.y - (this.playerY + this.currentEyeHeight * 0.9)) < 1.3 &&
+            (p.kind === 'buckshot' || p.kind === 'slug' || p.kind === 'laser_bolt' || p.kind === 'bio_spike')
+          ) {
+            // Supersonic near-miss bullet whiz past the player's ears!
+            p.whizzed = true;
+            this.audio.playBulletWhiz();
+          }
         }
       }
 
       if (hit) {
+        if (hitTripbomb) {
+          this.detonateTripbomb(hitTripbomb);
+        }
         if (p.kind === 'rpg') {
           this.triggerExplosion(p.x, p.y, p.z, 6.4, p.damage, true);
         } else if (p.kind === 'devastator') {
           this.triggerExplosion(p.x, p.y, p.z, 3.8, p.damage, true);
-        } else if (p.kind === 'freezer') {
-          this.spawnParticles(p.x, p.y, p.z, 0x22d3ee, 8, 5);
-          if (hitEnemy) {
-            this.shotsHit++;
-            const died = this.damageEnemy(hitEnemy, p.damage, p.vx * 0.12, p.vz * 0.12, true);
-            this.hitMarker = died ? 'kill' : 'hit';
-            this.hitMarkerTimer = died ? 0.24 : 0.14;
-          } else if (hitBarrel) {
-            this.shotsHit++;
-            damageBarrel(this.getInteractablesContext(), hitBarrel, p.damage);
+        } else if (p.kind === 'enemy_grenade') {
+          this.triggerExplosion(p.x, p.y + 0.15, p.z, 5.4, p.damage, false, p.ownerEnemyId);
+        } else {
+          if (hitDestructible && !hitDestructible.destroyed) {
+            damageDestructibleProp(
+              this.getInteractablesContext(),
+              hitDestructible,
+              Math.max(8, p.damage),
+              p.x,
+              p.y,
+              p.z,
+            );
           }
-        } else if (p.kind === 'buckshot' || p.kind === 'slug') {
-          this.spawnParticles(p.x, p.y, p.z, 0xfde047, p.kind === 'slug' ? 8 : 4, 4.8);
-          this.spawnParticles(p.x, p.y, p.z, 0x71717a, 3, 2.2);
-        } else if (p.kind === 'laser_bolt') {
-          this.spawnParticles(p.x, p.y, p.z, 0xef4444, 6, 4.2);
-        } else if (p.kind === 'psi_ring' || p.kind === 'bio_spike') {
-          this.spawnParticles(p.x, p.y, p.z, 0xc084fc, 9, 5.2);
-          this.spawnParticles(p.x, p.y, p.z, 0x38bdf8, 4, 3.8);
+          if (p.kind === 'freezer') {
+            this.spawnParticles(p.x, p.y, p.z, 0x22d3ee, 8, 5);
+            if (hitEnemy) {
+              this.shotsHit++;
+              const died = this.damageEnemy(hitEnemy, p.damage, p.vx * 0.12, p.vz * 0.12, true);
+              this.hitMarker = died ? 'kill' : 'hit';
+              this.hitMarkerTimer = died ? 0.24 : 0.14;
+            } else if (hitBarrel) {
+              this.shotsHit++;
+              damageBarrel(this.getInteractablesContext(), hitBarrel, p.damage);
+            }
+          } else if (p.kind === 'shrinker') {
+            this.spawnParticles(p.x, p.y, p.z, 0x10b981, 10, 5.5);
+            if (hitEnemy) {
+              this.shotsHit++;
+              const died = this.damageEnemy(
+                hitEnemy,
+                p.damage,
+                p.vx * 0.08,
+                p.vz * 0.08,
+                false,
+                p.x,
+                p.y,
+                p.z,
+                false,
+              );
+              if (!died && hitEnemy.state !== 'dead' && hitEnemy.state !== 'frozen') {
+                this.shrinkEnemy(hitEnemy);
+              }
+              this.hitMarker = died ? 'kill' : 'hit';
+              this.hitMarkerTimer = died ? 0.24 : 0.14;
+            } else if (hitBarrel) {
+              this.shotsHit++;
+              damageBarrel(this.getInteractablesContext(), hitBarrel, p.damage);
+            }
+          } else if (p.kind === 'buckshot' || p.kind === 'slug') {
+            this.spawnParticles(p.x, p.y, p.z, 0xfde047, p.kind === 'slug' ? 8 : 4, 4.8);
+            this.spawnParticles(p.x, p.y, p.z, 0x71717a, 3, 2.2);
+          } else if (p.kind === 'laser_bolt') {
+            this.spawnParticles(p.x, p.y, p.z, 0xef4444, 6, 4.2);
+          } else if (p.kind === 'boss_plasma') {
+            this.spawnParticles(p.x, p.y, p.z, 0xef4444, 10, 5.8);
+            this.spawnParticles(p.x, p.y, p.z, 0xfbbf24, 5, 4.2);
+          } else if (p.kind === 'psi_ring' || p.kind === 'bio_spike') {
+            this.spawnParticles(p.x, p.y, p.z, 0xc084fc, 9, 5.2);
+            this.spawnParticles(p.x, p.y, p.z, 0x38bdf8, 4, 3.8);
+          }
         }
         this.dynamicGroup.remove(p.mesh);
         disposeDynamicObject(p.mesh, this.projAssets);
@@ -3472,6 +5037,12 @@ export class NukeGameEngine {
 
     for (const col of this.level.colliders) {
       if (col.tag === 'security_door') continue;
+      if (
+        col.tag === 'destructible:l2_train_glass' ||
+        (col.tag && (col.tag.startsWith('platform:') || col.tag.startsWith('train:')))
+      ) {
+        continue;
+      }
       if (col.tag && col.tag.startsWith('secret:')) {
         const sec = secretByTag.get(col.tag);
         if (sec && sec.discovered) {
@@ -3516,6 +5087,33 @@ export class NukeGameEngine {
       });
     }
 
+    this.automapElevatorsBuffer.length = 0;
+    let hasTrain = false;
+    for (let i = 0; i < this.level.platforms.length; i++) {
+      const p = this.level.platforms[i];
+      if (p.isTrain) {
+        hasTrain = true;
+        this.automapTrainBuffer.minX = p.x - p.halfW;
+        this.automapTrainBuffer.maxX = p.x + p.halfW;
+        this.automapTrainBuffer.minZ = p.z - p.halfD;
+        this.automapTrainBuffer.maxZ = p.z + p.halfD;
+        this.automapTrainBuffer.moving = p.state === 'moving_to_end' || p.state === 'moving_to_start';
+        this.automapTrainBuffer.warning = p.state === 'warning_to_end' || p.state === 'warning_to_start';
+      } else {
+        this.automapElevatorsBuffer.push({
+          id: p.id,
+          minX: p.x - p.halfW,
+          maxX: p.x + p.halfW,
+          minZ: p.z - p.halfD,
+          maxZ: p.z + p.halfD,
+          y: p.y,
+          minY: Math.min(p.startY, p.endY),
+          maxY: Math.max(p.startY, p.endY),
+          moving: p.state === 'moving_to_end' || p.state === 'moving_to_start',
+        });
+      }
+    }
+
     const discoveredSecrets = this.level.secrets
       .filter((s) => s.discovered)
       .map((s) => ({
@@ -3525,6 +5123,29 @@ export class NukeGameEngine {
         minZ: s.triggerBounds.minZ,
         maxZ: s.triggerBounds.maxZ,
       }));
+
+    let scannedEnemies: AutomapEnemyMarker[] | undefined;
+    if (this.enemyScanTimer > 0) {
+      this.automapEnemiesBuffer.length = 0;
+      for (let i = 0; i < this.enemies.length; i++) {
+        const e = this.enemies[i];
+        if (e.state === 'dead') continue;
+        this.automapEnemiesBuffer.push({ x: e.x, z: e.z, type: e.type });
+      }
+      scannedEnemies = this.automapEnemiesBuffer;
+    }
+
+    this.automapWaterBuffer.length = 0;
+    for (let i = 0; i < this.level.waterZones.length; i++) {
+      const wz = this.level.waterZones[i];
+      this.automapWaterBuffer.push({
+        minX: wz.minX,
+        maxX: wz.maxX,
+        minZ: wz.minZ,
+        maxZ: wz.maxZ,
+        label: wz.label,
+      });
+    }
 
     return {
       bounds: { ...this.level.bounds },
@@ -3544,11 +5165,34 @@ export class NukeGameEngine {
       },
       walls,
       discoveredSecrets,
+      elevators: this.automapElevatorsBuffer,
+      train: hasTrain ? this.automapTrainBuffer : null,
+      waterZones: this.automapWaterBuffer,
+      enemies: scannedEnemies,
+      enemyScanRemaining: this.enemyScanTimer > 0 ? Math.ceil(this.enemyScanTimer) : 0,
     };
   }
 
   private emitHud(): void {
     const aliveEnemies = this.enemies.reduce((acc, e) => acc + (e.state !== 'dead' ? 1 : 0), 0);
+    let bossSnapshot: BossHudSnapshot | null = null;
+    for (let i = 0; i < this.enemies.length; i++) {
+      const e = this.enemies[i];
+      if (e.type === 'boss' && e.state !== 'dead') {
+        const active = e.state !== 'idle' || this.playerZ < -12;
+        if (active) {
+          bossSnapshot = {
+            name: 'BIO-REACTOR OVERLORD',
+            hp: Math.max(0, Math.ceil(e.hp)),
+            maxHp: e.maxHp,
+            phase: e.bossPhase ?? 1,
+            active: true,
+          };
+        }
+        break;
+      }
+    }
+
     const sector = SECTORS[this.sectorIdx] ?? SECTORS[0];
     const objectiveText = !this.hasBlueKey
       ? this.level.objectiveNeedKey
@@ -3565,8 +5209,19 @@ export class NukeGameEngine {
       maxHealth: this.maxHealth,
       armor: Math.ceil(this.armor),
       maxArmor: this.maxArmor,
-      jetpackFuel: Math.round(this.jetpackFuel),
+      jetpackFuel: Math.round(this.inventory.jetpackFuel),
       jetpackActive: this.jetpackActive,
+      jetpackArmed: this.inventory.jetpackArmed,
+      activeItem: this.inventory.getActiveId(),
+      inventoryItems: this.inventory.itemsSnapshot,
+      nightVisionActive: this.inventory.nightVisionActive,
+      nightVisionBattery: Math.round(this.inventory.nightVisionBattery),
+      holoDecoyRemaining: this.inventory.holoDecoy.active ? this.inventory.holoDecoy.timer : 0,
+      underwater: this.underwater,
+      headSubmerged: this.headSubmerged,
+      oxygen: Math.round(this.oxygen),
+      scubaActive: this.inventory.scubaActive,
+      scubaCharge: Math.round(this.inventory.scubaCharge),
       crouching: this.crouchBlend > 0.4,
       automapOpen: this.automapOpen,
       automap: this.automapOpen ? this.buildAutomapSnapshot() : null,
@@ -3596,10 +5251,22 @@ export class NukeGameEngine {
       damageFlash: this.damageFlash,
       pickupFlash: this.pickupFlash,
       activeHazard: this.activeHazard,
+      rampageActive: this.rampageActive,
+      rampageStreak: this.rampageStreak,
+      rampageRatio: this.rampageActive
+        ? THREE.MathUtils.clamp(this.rampageTimer / Math.max(1, this.rampageMaxTimer), 0, 1)
+        : 0,
+      themeSongPlaying: this.audio.isThemeSongPlaying(),
       muted: this.audio.isMuted(),
       musicEnabled: this.audio.isMusicEnabled(),
       difficulty: this.difficulty,
       customAudioMap: this.audio.getCustomAudioMap(),
+      boss: bossSnapshot,
+      volume: this.volume,
+      mouseSensitivity: this.mouseSensitivity,
+      crosshairStyle: this.crosshairStyle,
+      saveSlots: getSaveSlotSummaries(SECTORS.map((s) => s.title)),
+      unlockedMaxSector: getUnlockedMaxSector(),
     });
   }
 
@@ -3632,8 +5299,26 @@ export class NukeGameEngine {
 
     this.update(dt);
     this.renderer.render(this.scene, this.camera);
+
+    const frameMs = performance.now() - now;
+    this.perfFrameMsAvg =
+      this.perfSampleCount === 0 ? frameMs : this.perfFrameMsAvg * 0.94 + frameMs * 0.06;
+    this.perfSampleCount++;
+
     this.scheduleNextFrame();
   };
+
+  public getPerfMetrics(): {
+    avgFrameMs: number;
+    drawCalls: number;
+    texturesCount: number;
+  } {
+    return {
+      avgFrameMs: Number(this.perfFrameMsAvg.toFixed(2)),
+      drawCalls: this.renderer.info.render.calls,
+      texturesCount: this.renderer.info.memory.textures,
+    };
+  }
 
   private scheduleNextFrame(): void {
     if (this.disposed) return;
@@ -3684,6 +5369,7 @@ export class NukeGameEngine {
     }
     this.scene.environment?.dispose();
 
+    this.waterZones.dispose(this.scene);
     this.hazardZones.dispose();
     this.level.dispose();
     this.audio.dispose();

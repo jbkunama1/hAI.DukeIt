@@ -20,8 +20,12 @@ export interface InputHost {
   tryFireWeapon: () => void;
   toggleCrouch: () => void;
   toggleAutomap: () => void;
+  cycleInventory: (dir: -1 | 1) => void;
+  useActiveInventoryItem: () => void;
   onLookDelta: (dx: number, dy: number) => void;
   onPointerLockChange: (locked: boolean) => void;
+  quickSave: () => void;
+  quickLoad: () => void;
 }
 
 export class GameInputController {
@@ -84,9 +88,20 @@ export class GameInputController {
     if (e.code === 'Escape' || e.code === 'KeyP') {
       if (phase === 'playing') {
         this.host.pauseGame();
-      } else if (phase === 'paused') {
+      } else if (phase === 'paused' || phase === 'save_load' || phase === 'settings') {
         this.host.resumeGame();
       }
+      return;
+    }
+
+    if (e.code === 'F5') {
+      e.preventDefault();
+      this.host.quickSave();
+      return;
+    }
+    if (e.code === 'F9') {
+      e.preventDefault();
+      this.host.quickLoad();
       return;
     }
 
@@ -101,12 +116,26 @@ export class GameInputController {
     if (e.code === 'Digit5') this.host.selectWeapon('pipebomb');
     if (e.code === 'Digit6') this.host.selectWeapon('freezer');
     if (e.code === 'Digit7') this.host.selectWeapon('devastator');
+    if (e.code === 'Digit8') this.host.selectWeapon('shrinker');
+    if (e.code === 'Digit9') this.host.selectWeapon('tripbomb');
     if (e.code === 'KeyR' && this.host.getActiveWeapon() === 'pipebomb') {
       this.host.tryThrowExtraPipeBomb();
     }
     if (e.code === 'KeyF') this.host.triggerMightyBoot();
     if (e.code === 'KeyE') this.host.tryInteract();
     if (e.code === 'KeyC' && !e.repeat) this.host.toggleCrouch();
+    if (e.code === 'BracketLeft' && !e.repeat) {
+      e.preventDefault();
+      this.host.cycleInventory(-1);
+    }
+    if (e.code === 'BracketRight' && !e.repeat) {
+      e.preventDefault();
+      this.host.cycleInventory(1);
+    }
+    if ((e.code === 'Enter' || e.code === 'NumpadEnter' || e.code === 'KeyG') && !e.repeat) {
+      e.preventDefault();
+      this.host.useActiveInventoryItem();
+    }
     if (e.code === 'Tab') {
       e.preventDefault();
       if (!e.repeat) {

@@ -1,6 +1,11 @@
 import * as THREE from 'three';
 import { EnemyType, PickupType, WeaponId } from './types';
-import { ProceduralTextureSet } from './textures';
+import {
+  ENEMY_ATLAS_COLS,
+  ENEMY_ATLAS_ROW,
+  ENEMY_ATLAS_ROWS,
+  ProceduralTextureSet,
+} from './textures';
 
 export interface FlashMatEntry {
   mat: THREE.MeshStandardMaterial;
@@ -22,6 +27,42 @@ export interface EnemyRig {
   headGroup?: THREE.Object3D;
   jaw?: THREE.Object3D;
   spriteMesh?: THREE.Mesh;
+  atlasRow: number;
+  lastDirBin: number;
+  lastAnimFrame: number;
+  angleSwitchPulse: number;
+}
+
+export function setEnemySpriteAtlasUV(
+  rig: EnemyRig,
+  dirBin: number,
+  animFrame: number,
+): void {
+  const b = dirBin & 7;
+  const f = animFrame & 1;
+  if (rig.lastDirBin === b && rig.lastAnimFrame === f) return;
+  if (!rig.spriteMesh) return;
+
+  const uv = rig.spriteMesh.geometry.attributes.uv as THREE.BufferAttribute | undefined;
+  if (!uv) return;
+
+  const col = b * 2 + f;
+  const row = rig.atlasRow;
+  const padU = 0.00075;
+  const padV = 0.0015;
+  const u0 = col / ENEMY_ATLAS_COLS + padU;
+  const u1 = (col + 1) / ENEMY_ATLAS_COLS - padU;
+  const v1 = 1 - row / ENEMY_ATLAS_ROWS - padV;
+  const v0 = 1 - (row + 1) / ENEMY_ATLAS_ROWS + padV;
+
+  uv.setXY(0, u0, v1);
+  uv.setXY(1, u1, v1);
+  uv.setXY(2, u0, v0);
+  uv.setXY(3, u1, v0);
+  uv.needsUpdate = true;
+
+  rig.lastDirBin = b;
+  rig.lastAnimFrame = f;
 }
 
 export interface ViewmodelRig {
@@ -140,14 +181,54 @@ export function createEnemyModel(type: EnemyType, textures: ProceduralTextureSet
 
   const flashMaterials: FlashMatEntry[] = [];
 
-  addContactShadow(root, textures.contactShadow, type === 'pigcop' ? 1.15 : type === 'octabrain' ? 0.95 : 0.92);
+  const shadowRadius =
+    type === 'boss'
+      ? 2.35
+      : type === 'commander'
+        ? 1.3
+        : type === 'pigcop'
+          ? 1.15
+          : type === 'enforcer'
+            ? 1.08
+            : type === 'octabrain'
+              ? 0.95
+              : type === 'sentry'
+                ? 0.72
+                : 0.92;
+  addContactShadow(root, textures.contactShadow, shadowRadius);
 
-  // Authentic 1996 Build-Engine sprite dimensions (grounded at y = 0 for bipeds, centered for Octabrain)
-  const spriteW = type === 'pigcop' ? 1.92 : type === 'trooper' ? 1.78 : 1.95;
-  const spriteH = type === 'pigcop' ? 2.42 : type === 'trooper' ? 2.28 : 1.95;
-  const spriteY = type === 'octabrain' ? 0.05 : spriteH * 0.5 - 0.04;
+  // Authentic 1996 Build-Engine sprite dimensions
+  let spriteW = 1.78;
+  let spriteH = 2.28;
+  let spriteY = spriteH * 0.5 - 0.04;
 
-  const spriteTex = textures.enemySprites[type];
+  if (type === 'boss') {
+    spriteW = 4.2;
+    spriteH = 4.4;
+    spriteY = spriteH * 0.5 - 0.06;
+  } else if (type === 'commander') {
+    spriteW = 2.15;
+    spriteH = 2.15;
+    spriteY = 0.08;
+  } else if (type === 'enforcer') {
+    spriteW = 1.88;
+    spriteH = 2.38;
+    spriteY = spriteH * 0.5 - 0.04;
+  } else if (type === 'sentry') {
+    spriteW = 1.45;
+    spriteH = 1.05;
+    spriteY = spriteH * 0.5 - 0.02;
+  } else if (type === 'pigcop') {
+    spriteW = 1.92;
+    spriteH = 2.42;
+    spriteY = spriteH * 0.5 - 0.04;
+  } else if (type === 'octabrain') {
+    spriteW = 1.95;
+    spriteH = 1.95;
+    spriteY = 0.05;
+  }
+
+  const spriteTex = textures.enemySpriteAtlas;
   const spriteMat = new THREE.MeshStandardMaterial({
     map: spriteTex,
     emissive: 0xffffff,
@@ -182,12 +263,35 @@ export function createEnemyModel(type: EnemyType, textures: ProceduralTextureSet
     transparent: true,
     opacity: 0.52,
   });
+  const shellRadius =
+    type === 'boss'
+      ? 2.1
+      : type === 'commander'
+        ? 1.1
+        : type === 'pigcop'
+          ? 1.05
+          : type === 'enforcer'
+            ? 0.98
+            : type === 'sentry'
+              ? 0.65
+              : 0.95;
   const freezeShell = new THREE.Mesh(
-    new THREE.IcosahedronGeometry(type === 'pigcop' ? 1.05 : 0.95, 1),
+    new THREE.IcosahedronGeometry(shellRadius, 1),
     iceMat,
   );
-  freezeShell.scale.set(0.95, type === 'octabrain' ? 1.0 : 1.28, 0.55);
-  freezeShell.position.y = type === 'octabrain' ? 0.05 : 1.18;
+  freezeShell.scale.set(
+    0.95,
+    type === 'octabrain' || type === 'commander' ? 1.0 : type === 'sentry' ? 0.65 : 1.28,
+    0.55,
+  );
+  freezeShell.position.y =
+    type === 'octabrain' || type === 'commander'
+      ? 0.05
+      : type === 'boss'
+        ? 2.2
+        : type === 'sentry'
+          ? 0.52
+          : 1.18;
   freezeShell.visible = false;
   bodyGroup.add(freezeShell);
 
@@ -199,8 +303,22 @@ export function createEnemyModel(type: EnemyType, textures: ProceduralTextureSet
     cPos.setXYZ(i, cPos.getX(i) * m, cPos.getY(i) * m, cPos.getZ(i) * m);
   }
   chargeGeo.computeVertexNormals();
+  const chargeColor =
+    type === 'boss'
+      ? 0x22c55e
+      : type === 'commander'
+        ? 0x38bdf8
+        : type === 'enforcer'
+          ? 0xf97316
+          : type === 'sentry'
+            ? 0xef4444
+            : type === 'trooper'
+              ? 0xff4422
+              : type === 'pigcop'
+                ? 0xffc233
+                : 0xe879f9;
   const chargeMat = new THREE.MeshBasicMaterial({
-    color: type === 'trooper' ? 0xff4422 : type === 'pigcop' ? 0xffc233 : 0xe879f9,
+    color: chargeColor,
     transparent: true,
     opacity: 0.95,
   });
@@ -208,7 +326,15 @@ export function createEnemyModel(type: EnemyType, textures: ProceduralTextureSet
   chargeOrb.visible = false;
 
   const weaponArm = new THREE.Group();
-  if (type === 'pigcop') {
+  if (type === 'boss') {
+    chargeOrb.position.set(0, 2.2, 0.45);
+  } else if (type === 'commander') {
+    chargeOrb.position.set(0, 0, 0.35);
+  } else if (type === 'enforcer') {
+    chargeOrb.position.set(0.48, 1.45, 0.28);
+  } else if (type === 'sentry') {
+    chargeOrb.position.set(0, 0.72, 0.22);
+  } else if (type === 'pigcop') {
     chargeOrb.position.set(0.56, 1.36, 0.24);
   } else if (type === 'trooper') {
     chargeOrb.position.set(0.46, 1.24, 0.24);
@@ -222,7 +348,7 @@ export function createEnemyModel(type: EnemyType, textures: ProceduralTextureSet
   const rightLeg = new THREE.Group();
   bodyGroup.add(leftLeg, rightLeg);
 
-  return {
+  const rig: EnemyRig = {
     root,
     bodyGroup,
     leftLeg,
@@ -232,7 +358,13 @@ export function createEnemyModel(type: EnemyType, textures: ProceduralTextureSet
     flashMaterials,
     freezeShell,
     spriteMesh,
+    atlasRow: ENEMY_ATLAS_ROW[type],
+    lastDirBin: -1,
+    lastAnimFrame: -1,
+    angleSwitchPulse: 0,
   };
+  setEnemySpriteAtlasUV(rig, 0, 0);
+  return rig;
 }
 
 /**
@@ -349,19 +481,24 @@ export function createPoliceCruiserModel(textures: ProceduralTextureSet): THREE.
   roofWhite.position.set(0, 1.59, -0.2);
 
   // Sloped tinted windshield & rear glass & side window band
+  const glassMeshes: THREE.Mesh[] = [];
   const windFront = new THREE.Mesh(new THREE.PlaneGeometry(1.52, 0.66), glassMat);
   windFront.position.set(0, 1.33, 0.78);
   windFront.rotation.x = -0.82;
+  glassMeshes.push(windFront);
   const windRear = new THREE.Mesh(new THREE.PlaneGeometry(1.5, 0.64), glassMat);
   windRear.position.set(0, 1.33, -1.24);
   windRear.rotation.x = 0.8;
   windRear.rotation.y = Math.PI;
+  glassMeshes.push(windRear);
   [-0.95, 0.95].forEach((sx) => {
     const sideGlass = new THREE.Mesh(new THREE.PlaneGeometry(1.62, 0.36), glassMat);
     sideGlass.position.set(sx, 1.28, -0.22);
     sideGlass.rotation.y = sx > 0 ? Math.PI / 2 : -Math.PI / 2;
     group.add(sideGlass);
+    glassMeshes.push(sideGlass);
   });
+  group.userData.glassMeshes = glassMeshes;
 
   // Rounded Chrome Bumpers & Front Grille with LAPD Push Bar!
   const frontBumper = new THREE.Mesh(new THREE.CapsuleGeometry(0.11, 1.84, 6, 10), chromeMat);
@@ -541,6 +678,33 @@ export function createPickupModel(type: PickupType): THREE.Group {
     return group;
   }
 
+  if (type === 'weapon_shrinker') {
+    const greenMat = new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.3, metalness: 0.6 });
+    const tealMat = new THREE.MeshStandardMaterial({
+      color: 0x10b981,
+      emissive: 0x059669,
+      emissiveIntensity: 1.8,
+      roughness: 0.15,
+    });
+    const body = new THREE.Mesh(createBeveledBoxGeo(0.24, 0.22, 0.78, 0.08, 0.03), greenMat);
+    const coil = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.52, 14), tealMat);
+    coil.rotation.x = Math.PI / 2;
+    group.add(body, coil);
+    addWeaponBeacon(0x10b981);
+    return group;
+  }
+
+  if (type === 'weapon_tripbomb') {
+    const yellowMat = new THREE.MeshStandardMaterial({ color: 0xeab308, roughness: 0.32, metalness: 0.5 });
+    const darkMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.4, metalness: 0.8 });
+    const box = new THREE.Mesh(createBeveledBoxGeo(0.42, 0.32, 0.22, 0.06, 0.02), yellowMat);
+    const lens = new THREE.Mesh(new THREE.SphereGeometry(0.06, 10, 10), new THREE.MeshBasicMaterial({ color: 0xef4444 }));
+    lens.position.set(0, 0, 0.12);
+    group.add(box, lens);
+    addWeaponBeacon(0xeab308);
+    return group;
+  }
+
   if (type === 'blue_key') {
     const cardMat = new THREE.MeshStandardMaterial({
       color: 0x3b82f6,
@@ -613,6 +777,98 @@ export function createPickupModel(type: PickupType): THREE.Group {
     );
     handle.position.y = 0.18;
     group.add(box, c1, c2, handle);
+    return group;
+  }
+
+  if (type === 'item_medkit') {
+    const caseMat = new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.28, metalness: 0.35 });
+    const crossMat = new THREE.MeshBasicMaterial({ color: 0x10b981 });
+    const trimMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.3, metalness: 0.75 });
+    const pack = new THREE.Mesh(createBeveledBoxGeo(0.54, 0.44, 0.32, 0.08, 0.03), caseMat);
+    const c1 = new THREE.Mesh(createBeveledBoxGeo(0.24, 0.08, 0.35, 0.015, 0.01), crossMat);
+    const c2 = new THREE.Mesh(createBeveledBoxGeo(0.08, 0.24, 0.35, 0.015, 0.01), crossMat);
+    const latch = new THREE.Mesh(createBeveledBoxGeo(0.22, 0.09, 0.34, 0.02, 0.01), trimMat);
+    latch.position.y = 0.22;
+    group.add(pack, c1, c2, latch);
+    addWeaponBeacon(0x10b981);
+    return group;
+  }
+
+  if (type === 'item_holo') {
+    const discMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.28, metalness: 0.86 });
+    const holoMat = new THREE.MeshBasicMaterial({ color: 0x22d3ee, wireframe: true, transparent: true, opacity: 0.85 });
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.38, 0.14, 16), discMat);
+    base.position.y = -0.18;
+    const core = new THREE.Mesh(new THREE.OctahedronGeometry(0.26, 0), holoMat);
+    core.position.y = 0.18;
+    const halo = new THREE.Mesh(new THREE.TorusGeometry(0.34, 0.03, 8, 22), new THREE.MeshBasicMaterial({ color: 0x38bdf8 }));
+    halo.rotation.x = Math.PI / 2;
+    halo.position.y = -0.09;
+    group.add(base, core, halo);
+    addWeaponBeacon(0x22d3ee);
+    return group;
+  }
+
+  if (type === 'item_nightvision') {
+    const bodyMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.36, metalness: 0.72 });
+    const lensMat = new THREE.MeshBasicMaterial({ color: 0x4ade80 });
+    const bridge = new THREE.Mesh(createBeveledBoxGeo(0.5, 0.14, 0.24, 0.04, 0.02), bodyMat);
+    [-0.14, 0.14].forEach((lx) => {
+      const tube = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.095, 0.32, 12), bodyMat);
+      tube.rotation.x = Math.PI / 2;
+      tube.position.set(lx, -0.02, 0.12);
+      const lens = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.068, 0.04, 12), lensMat);
+      lens.rotation.x = Math.PI / 2;
+      lens.position.set(lx, -0.02, 0.28);
+      group.add(tube, lens);
+    });
+    group.add(bridge);
+    addWeaponBeacon(0x4ade80);
+    return group;
+  }
+
+  if (type === 'item_jetpack') {
+    const tankMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.22, metalness: 0.88 });
+    const trimMat = new THREE.MeshStandardMaterial({ color: 0xd97706, roughness: 0.35, metalness: 0.55 });
+    const flameMat = new THREE.MeshBasicMaterial({ color: 0xf97316 });
+    [-0.15, 0.15].forEach((tx) => {
+      const tank = new THREE.Mesh(new THREE.CapsuleGeometry(0.11, 0.36, 8, 12), tankMat);
+      tank.position.set(tx, 0.04, 0);
+      const nozzle = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.16, 10), trimMat);
+      nozzle.position.set(tx, -0.26, 0);
+      const ember = new THREE.Mesh(new THREE.SphereGeometry(0.055, 8, 8), flameMat);
+      ember.position.set(tx, -0.34, 0);
+      group.add(tank, nozzle, ember);
+    });
+    const strap = new THREE.Mesh(createBeveledBoxGeo(0.42, 0.14, 0.18, 0.03, 0.015), trimMat);
+    group.add(strap);
+    addWeaponBeacon(0xf59e0b);
+    return group;
+  }
+
+  if (type === 'item_scuba') {
+    const tankMat = new THREE.MeshStandardMaterial({
+      color: 0x0ea5e9,
+      emissive: 0x0369a1,
+      emissiveIntensity: 0.48,
+      roughness: 0.22,
+      metalness: 0.8,
+    });
+    const trimMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.34, metalness: 0.45 });
+    const glassMat = new THREE.MeshBasicMaterial({ color: 0x67e8f9 });
+    [-0.13, 0.13].forEach((tx) => {
+      const tank = new THREE.Mesh(new THREE.CapsuleGeometry(0.095, 0.38, 8, 12), tankMat);
+      tank.position.set(tx, 0.04, 0);
+      const collar = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 0.09, 10), trimMat);
+      collar.position.set(tx, 0.28, 0);
+      group.add(tank, collar);
+    });
+    const mask = new THREE.Mesh(createBeveledBoxGeo(0.32, 0.14, 0.14, 0.04, 0.02), glassMat);
+    mask.position.set(0, 0.18, 0.14);
+    const manifold = new THREE.Mesh(createBeveledBoxGeo(0.36, 0.09, 0.14, 0.02, 0.01), trimMat);
+    manifold.position.set(0, 0.32, 0);
+    group.add(mask, manifold);
+    addWeaponBeacon(0x38bdf8);
     return group;
   }
 
@@ -1094,6 +1350,29 @@ export function createViewmodelRig(): ViewmodelRig {
   devastator.add(devastatorLeft, devastatorRight);
   devastator.visible = false;
 
+  // 8. MICROWAVE SHRINKER
+  const shrinker = new THREE.Group();
+  const shrBody = new THREE.Mesh(createBeveledBoxGeo(0.18, 0.16, 0.58, 0.05, 0.025), new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.3, metalness: 0.6 }));
+  const shrCoil = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.44, 14), new THREE.MeshStandardMaterial({ color: 0x10b981, emissive: 0x059669, emissiveIntensity: 1.6, roughness: 0.15 }));
+  shrCoil.rotation.x = Math.PI / 2;
+  shrCoil.position.set(0, 0.02, -0.32);
+  const shrHand = makeDukeHand(1, true);
+  shrHand.position.set(0.03, -0.1, 0.1);
+  shrinker.add(shrBody, shrCoil, shrHand);
+  shrinker.position.set(0.24, -0.24, -0.48);
+  shrinker.visible = false;
+
+  // 9. LASER TRIPBOMB
+  const tripbomb = new THREE.Group();
+  const tbBox = new THREE.Mesh(createBeveledBoxGeo(0.22, 0.18, 0.14, 0.04, 0.02), hazardYellow);
+  const tbLens = new THREE.Mesh(new THREE.SphereGeometry(0.045, 10, 10), new THREE.MeshBasicMaterial({ color: 0xef4444 }));
+  tbLens.position.set(0, 0, 0.08);
+  const tbHand = makeDukeHand(1, true);
+  tbHand.position.set(0.02, -0.08, 0.06);
+  tripbomb.add(tbBox, tbLens, tbHand);
+  tripbomb.position.set(0.22, -0.25, -0.45);
+  tripbomb.visible = false;
+
   // =========================================================================
   // 8. ICONIC MIGHTY BOOT QUICK-KICK — Contoured Jeans, Rounded Leather Boot & Steel Toe!
   // =========================================================================
@@ -1117,11 +1396,11 @@ export function createViewmodelRig(): ViewmodelRig {
   bootGroup.position.set(-0.22, -0.68, -0.45);
   bootGroup.visible = false;
 
-  root.add(pistol, shotgun, chaingun, rpg, pipebomb, freezer, devastator, bootGroup);
+  root.add(pistol, shotgun, chaingun, rpg, pipebomb, freezer, devastator, shrinker, tripbomb, bootGroup);
 
   return {
     root,
-    weapons: { pistol, shotgun, chaingun, rpg, pipebomb, freezer, devastator },
+    weapons: { pistol, shotgun, chaingun, rpg, pipebomb, freezer, devastator, shrinker, tripbomb },
     muzzleFlash,
     shotgunPump,
     chaingunBarrels,
@@ -1178,6 +1457,8 @@ export function createGooseneckLampModel(facingSign: -1 | 1): THREE.Group {
   globe.scale.set(1.1, 0.65, 1.1);
   globe.position.set(facingSign * 1.28, 5.66, 0);
 
+  g.userData.globeMesh = globe;
+  g.userData.globeMat = glowMat;
   g.add(base, pole, arm, hood, globe);
   return g;
 }
@@ -1370,6 +1651,7 @@ export function createCinemaTicketBoothModel(): THREE.Group {
   const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.18, 10, 8), warmGlowMat);
   bulb.position.y = 2.38;
 
+  g.userData.glassMesh = glassCyl;
   g.add(plinth, counterLip, glassCyl, roofBand, dome, bulb);
   return g;
 }
@@ -1392,4 +1674,69 @@ export function createRooftopVentPipeModel(): THREE.Group {
   collar.position.y = 0.07;
   g.add(pipe, collar);
   return g;
+}
+
+/**
+ * Glowing Holographic Hero Decoy rig that attracts alien AI fire for 10 seconds
+ */
+export function createHoloDecoyModel(): THREE.Group {
+  const root = new THREE.Group();
+  const holoBodyMat = new THREE.MeshBasicMaterial({
+    color: 0x22d3ee,
+    transparent: true,
+    opacity: 0.52,
+    wireframe: false,
+    depthWrite: false,
+  });
+  const holoWireMat = new THREE.MeshBasicMaterial({
+    color: 0x67e8f9,
+    transparent: true,
+    opacity: 0.82,
+    wireframe: true,
+  });
+  const shadesMat = new THREE.MeshBasicMaterial({
+    color: 0x0f172a,
+    transparent: true,
+    opacity: 0.85,
+  });
+
+  const baseRing = new THREE.Mesh(new THREE.TorusGeometry(0.54, 0.04, 8, 24), holoWireMat);
+  baseRing.rotation.x = Math.PI / 2;
+  baseRing.position.y = 0.06;
+
+  const legL = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.11, 0.78, 8), holoBodyMat);
+  legL.position.set(-0.18, 0.4, 0);
+  const legR = legL.clone();
+  legR.position.x = 0.18;
+
+  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.72, 0.36), holoBodyMat);
+  torso.position.set(0, 1.16, 0);
+  const torsoWire = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.74, 0.38), holoWireMat);
+  torsoWire.position.copy(torso.position);
+
+  const head = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.36, 0.34), holoBodyMat);
+  head.position.set(0, 1.72, 0);
+  const hair = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.12, 0.36), holoWireMat);
+  hair.position.set(0, 1.94, 0);
+  const shades = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.08, 0.08), shadesMat);
+  shades.position.set(0, 1.74, 0.16);
+
+  const armR = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.18, 0.62), holoBodyMat);
+  armR.position.set(0.42, 1.28, 0.25);
+
+  const beam = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.38, 0.56, 2.1, 14, 1, true),
+    new THREE.MeshBasicMaterial({
+      color: 0x06b6d4,
+      transparent: true,
+      opacity: 0.14,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    }),
+  );
+  beam.position.y = 1.05;
+
+  root.userData.baseRing = baseRing;
+  root.add(baseRing, legL, legR, torso, torsoWire, head, hair, shades, armR, beam);
+  return root;
 }

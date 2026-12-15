@@ -1,11 +1,352 @@
 import * as THREE from 'three';
-import { PickupType, WEAPONS, WeaponId } from './types';
-import { InteractivePropEntity, LevelData, SecretPanelEntity } from './level';
+import { AABBCollider, PickupType, WEAPONS, WeaponId } from './types';
+import { LevelData, SecretPanelEntity } from './level';
 import { ProceduralTextureSet } from './textures';
 import { RetroAudioEngine } from './audio';
 import { CameraShakeSystem } from './cameraShake';
 import { HazardZoneManager } from './hazardZones';
 import { HeroQuipSystem } from './quips';
+
+import type { InteractivePropKind } from './quips';
+import type { DynamicNeonLightMapSystem } from './dynamicLightmap';
+import { isPlayerNearPlatformControl, triggerPlatform } from './platforms';
+
+export interface InteractivePropEntity {
+  id: string;
+  kind: InteractivePropKind;
+  pos: THREE.Vector3;
+  radius?: number;
+  maxDeltaY?: number;
+  cooldown: number;
+  cooldownTimer: number;
+  usesLeft: number;
+  maxUses: number;
+  toggleState: boolean;
+  prompt: string;
+  getPrompt?: (prop: InteractivePropEntity, ctx: InteractablesContext) => string | null;
+  onUse: (prop: InteractivePropEntity, ctx: InteractablesContext) => void;
+  onReset?: (prop: InteractivePropEntity, level: LevelData) => void;
+  targetLight?: THREE.PointLight;
+  baseIntensity?: number;
+  indicatorMesh?: THREE.Mesh;
+}
+
+export function createLightSwitchProp(params: {
+  id: string;
+  pos: THREE.Vector3;
+  prompt: string;
+  targetLight: THREE.PointLight;
+  baseIntensity: number;
+  indicatorMesh: THREE.Mesh;
+  onToggleLightMap?: (enabled: boolean, lightMaps: DynamicNeonLightMapSystem) => void;
+}): InteractivePropEntity {
+  return {
+    id: params.id,
+    kind: 'light',
+    pos: params.pos,
+    cooldown: 0.25,
+    cooldownTimer: 0,
+    usesLeft: 999,
+    maxUses: 999,
+    toggleState: true,
+    prompt: params.prompt,
+    getPrompt: (prop) => `${params.prompt} (${prop.toggleState ? 'ON' : 'OFF'})`,
+    targetLight: params.targetLight,
+    baseIntensity: params.baseIntensity,
+    indicatorMesh: params.indicatorMesh,
+    onUse: (prop, ctx) => {
+      prop.toggleState = !prop.toggleState;
+      if (prop.targetLight) {
+        prop.targetLight.intensity = prop.toggleState ? (prop.baseIntensity ?? 15) : 0.4;
+      }
+      if (params.onToggleLightMap) {
+        params.onToggleLightMap(prop.toggleState, ctx.level.neonLightMaps);
+        ctx.level.neonLightMaps.forceRedraw();
+      }
+      if (prop.indicatorMesh) {
+        (prop.indicatorMesh.material as THREE.MeshBasicMaterial).color.setHex(
+          prop.toggleState ? 0x4ade80 : 0xef4444,
+        );
+      }
+      ctx.audio.playWeaponSwitch();
+      ctx.quips.triggerProp('light', { force: true });
+    },
+    onReset: (prop, level) => {
+      prop.toggleState = true;
+      if (prop.targetLight) {
+        prop.targetLight.intensity = prop.baseIntensity ?? 15;
+      }
+      if (params.onToggleLightMap) {
+        params.onToggleLightMap(true, level.neonLightMaps);
+        level.neonLightMaps.forceRedraw();
+      }
+      if (prop.indicatorMesh) {
+        (prop.indicatorMesh.material as THREE.MeshBasicMaterial).color.setHex(0x4ade80);
+      }
+    },
+  };
+}
+
+export function createColaMachineProp(params: {
+  id: string;
+  pos: THREE.Vector3;
+  prompt: string;
+  maxUses?: number;
+  healAmount?: number;
+  indicatorMesh?: THREE.Mesh;
+}): InteractivePropEntity {
+  const maxUses = params.maxUses ?? 3;
+  const healAmount = params.healAmount ?? 5;
+  return {
+    id: params.id,
+    kind: 'cola',
+    pos: params.pos,
+    cooldown: 0.35,
+    cooldownTimer: 0,
+    usesLeft: maxUses,
+    maxUses,
+    toggleState: false,
+    prompt: params.prompt,
+    getPrompt: (prop) =>
+      prop.usesLeft <= 0
+        ? 'Cola Machine Empty [0/' + prop.maxUses + ']'
+        : `${params.prompt} (${prop.usesLeft}/${prop.maxUses})`,
+    indicatorMesh: params.indicatorMesh,
+    onUse: (prop, ctx) => {
+      if (prop.usesLeft <= 0) {
+        ctx.audio.playEmptyClick();
+        ctx.showToast('Cola machine is empty!');
+        return;
+      }
+      prop.usesLeft--;
+      if (ctx.health < ctx.maxHealth) {
+        ctx.setHealth(Math.min(ctx.maxHealth, ctx.health + healAmount));
+      }
+      ctx.setPickupFlash(0.28);
+      ctx.audio.playPickup(false);
+      if (prop.usesLeft <= 0 && prop.indicatorMesh) {
+        (prop.indicatorMesh.material as THREE.MeshBasicMaterial).color.setHex(0x334155);
+      }
+      ctx.quips.triggerProp('cola', { force: true });
+      ctx.emitHud();
+    },
+    onReset: (prop) => {
+      prop.usesLeft = prop.maxUses;
+      prop.toggleState = false;
+      if (prop.indicatorMesh) {
+        (prop.indicatorMesh.material as THREE.MeshBasicMaterial).color.setHex(0x38bdf8);
+      }
+    },
+  };
+}
+
+export function createCameraTerminalProp(params: {
+  id: string;
+  pos: THREE.Vector3;
+  prompt: string;
+  scanDuration?: number;
+  indicatorMesh?: THREE.Mesh;
+}): InteractivePropEntity {
+  const scanDuration = params.scanDuration ?? 25;
+  return {
+    id: params.id,
+    kind: 'camera',
+    pos: params.pos,
+    cooldown: 0.9,
+    cooldownTimer: 0,
+    usesLeft: 999,
+    maxUses: 999,
+    toggleState: false,
+    prompt: params.prompt,
+    getPrompt: (_prop, ctx) =>
+      ctx.isCameraRadarActive()
+        ? `${params.prompt} · Radar Active [TAB]`
+        : params.prompt,
+    indicatorMesh: params.indicatorMesh,
+    onUse: (prop, ctx) => {
+      prop.toggleState = true;
+      ctx.activateCameraRadar(scanDuration);
+      ctx.audio.playWeaponSwitch();
+      if (prop.indicatorMesh) {
+        (prop.indicatorMesh.material as THREE.MeshBasicMaterial).color.setHex(0x38bdf8);
+      }
+      ctx.quips.triggerProp('camera', { force: true });
+    },
+    onReset: (prop) => {
+      prop.toggleState = false;
+      if (prop.indicatorMesh) {
+        (prop.indicatorMesh.material as THREE.MeshBasicMaterial).color.setHex(0x22c55e);
+      }
+    },
+  };
+}
+
+export function createMirrorProp(params: {
+  id: string;
+  pos: THREE.Vector3;
+  prompt: string;
+}): InteractivePropEntity {
+  return {
+    id: params.id,
+    kind: 'mirror',
+    pos: params.pos,
+    cooldown: 0.65,
+    cooldownTimer: 0,
+    usesLeft: 999,
+    maxUses: 999,
+    toggleState: false,
+    prompt: params.prompt,
+    onUse: (_prop, ctx) => {
+      ctx.audio.playPickup(false);
+      ctx.quips.triggerProp('mirror', { force: true });
+    },
+    onReset: (prop) => {
+      prop.toggleState = false;
+    },
+  };
+}
+
+export function createWaterSourceProp(params: {
+  id: string;
+  pos: THREE.Vector3;
+  prompt: string;
+  emptyPrompt?: string;
+  emptyToast?: string;
+  maxUses?: number;
+  healAmount?: number;
+}): InteractivePropEntity {
+  const maxUses = params.maxUses ?? 3;
+  const healAmount = params.healAmount ?? 2;
+  return {
+    id: params.id,
+    kind: 'water',
+    pos: params.pos,
+    cooldown: 0.35,
+    cooldownTimer: 0,
+    usesLeft: maxUses,
+    maxUses,
+    toggleState: false,
+    prompt: params.prompt,
+    getPrompt: (prop) =>
+      prop.usesLeft <= 0
+        ? (params.emptyPrompt ?? 'Water Source Dry')
+        : `${params.prompt} (${prop.usesLeft}/${prop.maxUses})`,
+    onUse: (prop, ctx) => {
+      if (prop.usesLeft <= 0) {
+        ctx.audio.playEmptyClick();
+        ctx.showToast(params.emptyToast ?? 'Water pipes ran dry!');
+        return;
+      }
+      prop.usesLeft--;
+      if (ctx.health < ctx.maxHealth) {
+        ctx.setHealth(Math.min(ctx.maxHealth, ctx.health + healAmount));
+      }
+      ctx.setPickupFlash(0.2);
+      ctx.audio.playPickup(false);
+      ctx.spawnParticles(prop.pos.x, prop.pos.y + 0.15, prop.pos.z, 0x38bdf8, 8, 3.6);
+      ctx.quips.triggerProp('water', { force: true });
+      ctx.emitHud();
+    },
+    onReset: (prop) => {
+      prop.usesLeft = prop.maxUses;
+      prop.toggleState = false;
+    },
+  };
+}
+
+export type DestructiblePropKind = 'glass' | 'hydrant' | 'crate' | 'lamp';
+
+export interface DestructiblePropEntity {
+  id: string;
+  kind: DestructiblePropKind;
+  bounds: AABBCollider;
+  collider?: AABBCollider;
+  colliderBaseMinY?: number;
+  colliderBaseMaxY?: number;
+  meshes: THREE.Object3D[];
+  hideMeshesOnDestroy: boolean;
+  hp: number;
+  maxHp: number;
+  destroyed: boolean;
+  centerX: number;
+  centerY: number;
+  centerZ: number;
+  waterJetTimer: number;
+  waterJetAccum: number;
+  pointLight?: THREE.PointLight;
+  baseLightIntensity?: number;
+  lightMapChannelId?: string;
+  emissiveMat?: THREE.MeshBasicMaterial;
+  baseEmissiveColorHex?: number;
+}
+
+export function createDestructibleProp(params: {
+  id: string;
+  kind: DestructiblePropKind;
+  bounds: AABBCollider;
+  hp: number;
+  meshes: THREE.Object3D[];
+  hideMeshesOnDestroy?: boolean;
+  collider?: AABBCollider;
+  pointLight?: THREE.PointLight;
+  baseLightIntensity?: number;
+  lightMapChannelId?: string;
+  emissiveMat?: THREE.MeshBasicMaterial;
+  baseEmissiveColorHex?: number;
+}): DestructiblePropEntity {
+  const b = params.bounds;
+  return {
+    id: params.id,
+    kind: params.kind,
+    bounds: { ...b },
+    collider: params.collider,
+    colliderBaseMinY: params.collider ? params.collider.minY : undefined,
+    colliderBaseMaxY: params.collider ? params.collider.maxY : undefined,
+    meshes: params.meshes,
+    hideMeshesOnDestroy: params.hideMeshesOnDestroy ?? true,
+    hp: params.hp,
+    maxHp: params.hp,
+    destroyed: false,
+    centerX: (b.minX + b.maxX) * 0.5,
+    centerY: (b.minY + b.maxY) * 0.5,
+    centerZ: (b.minZ + b.maxZ) * 0.5,
+    waterJetTimer: 0,
+    waterJetAccum: 0,
+    pointLight: params.pointLight,
+    baseLightIntensity: params.baseLightIntensity,
+    lightMapChannelId: params.lightMapChannelId,
+    emissiveMat: params.emissiveMat,
+    baseEmissiveColorHex: params.baseEmissiveColorHex,
+  };
+}
+
+export function resetDestructibleProps(level: LevelData): void {
+  for (let i = 0; i < level.destructibles.length; i++) {
+    const d = level.destructibles[i];
+    d.hp = d.maxHp;
+    d.destroyed = false;
+    d.waterJetTimer = 0;
+    d.waterJetAccum = 0;
+    if (d.hideMeshesOnDestroy) {
+      for (let m = 0; m < d.meshes.length; m++) {
+        d.meshes[m].visible = true;
+      }
+    }
+    if (d.collider && d.colliderBaseMinY !== undefined && d.colliderBaseMaxY !== undefined) {
+      d.collider.minY = d.colliderBaseMinY;
+      d.collider.maxY = d.colliderBaseMaxY;
+    }
+    if (d.emissiveMat && d.baseEmissiveColorHex !== undefined) {
+      d.emissiveMat.color.setHex(d.baseEmissiveColorHex);
+    }
+    if (d.pointLight && d.baseLightIntensity !== undefined) {
+      d.pointLight.intensity = d.baseLightIntensity;
+    }
+    if (d.lightMapChannelId) {
+      level.neonLightMaps.setChannelEnabled(d.lightMapChannelId, true);
+    }
+  }
+}
 
 export interface BarrelEntity {
   id: number;
@@ -78,6 +419,124 @@ export interface InteractablesContext {
     fromPlayer?: boolean,
   ) => void;
   triggerSectorComplete: () => void;
+  activateCameraRadar: (durationSeconds: number) => number;
+  isCameraRadarActive: () => boolean;
+  collectInventoryItem?: (
+    type: 'item_medkit' | 'item_holo' | 'item_nightvision' | 'item_jetpack' | 'item_scuba',
+  ) => string | null;
+  isExitLockedByBoss?: () => boolean;
+}
+
+export function resolvePropPrompt(
+  prop: InteractivePropEntity,
+  ctx: InteractablesContext,
+): string | null {
+  if (prop.getPrompt) {
+    return prop.getPrompt(prop, ctx);
+  }
+  return prop.prompt;
+}
+
+export function updateInteractables(ctx: InteractablesContext, dt: number): void {
+  const props = ctx.level.interactiveProps;
+  for (let i = 0; i < props.length; i++) {
+    const prop = props[i];
+    if (prop.cooldownTimer > 0) {
+      prop.cooldownTimer = Math.max(0, prop.cooldownTimer - dt);
+    }
+  }
+
+  const destructibles = ctx.level.destructibles;
+  for (let i = 0; i < destructibles.length; i++) {
+    const d = destructibles[i];
+    if (d.destroyed && d.kind === 'hydrant' && d.waterJetTimer > 0) {
+      d.waterJetTimer = Math.max(0, d.waterJetTimer - dt);
+      d.waterJetAccum += dt;
+      if (d.waterJetAccum >= 0.085) {
+        d.waterJetAccum = 0;
+        ctx.spawnParticles(d.centerX, d.centerY + 0.45, d.centerZ, 0x38bdf8, 4, 5.4);
+        ctx.spawnParticles(d.centerX, d.centerY + 0.55, d.centerZ, 0xe0f2fe, 2, 4.2);
+      }
+    }
+  }
+}
+
+function applyDestructibleBreak(
+  ctx: InteractablesContext,
+  prop: DestructiblePropEntity,
+  hitX: number,
+  hitY: number,
+  hitZ: number,
+): void {
+  prop.destroyed = true;
+
+  if (prop.hideMeshesOnDestroy) {
+    for (let i = 0; i < prop.meshes.length; i++) {
+      prop.meshes[i].visible = false;
+    }
+  }
+
+  if (prop.collider) {
+    prop.collider.minY = 99;
+    prop.collider.maxY = 99;
+  }
+
+  if (prop.kind === 'glass') {
+    ctx.audio.playGlassShatter();
+    ctx.spawnParticles(hitX, hitY, hitZ, 0xbae6fd, 14, 7.2);
+    ctx.spawnParticles(prop.centerX, prop.centerY, prop.centerZ, 0xffffff, 8, 5.6);
+    ctx.cameraShake.addImpact(0.18);
+  } else if (prop.kind === 'crate') {
+    ctx.audio.playWoodBreak(true);
+    ctx.spawnParticles(prop.centerX, prop.centerY, prop.centerZ, 0xb45309, 14, 6.8);
+    ctx.spawnParticles(prop.centerX, prop.centerY + 0.2, prop.centerZ, 0xd97706, 8, 5.2);
+    ctx.addScore(25);
+    ctx.emitHud();
+  } else if (prop.kind === 'hydrant') {
+    prop.waterJetTimer = 10.5;
+    prop.waterJetAccum = 0.09;
+    ctx.audio.playHydrantBurst();
+    ctx.spawnParticles(prop.centerX, prop.centerY + 0.5, prop.centerZ, 0x38bdf8, 16, 7.6);
+    ctx.spawnParticles(prop.centerX, prop.centerY + 0.6, prop.centerZ, 0xe0f2fe, 10, 6.2);
+  } else if (prop.kind === 'lamp') {
+    ctx.audio.playGlassShatter();
+    ctx.spawnParticles(prop.centerX, prop.centerY, prop.centerZ, 0xfef08a, 12, 6.5);
+    ctx.spawnParticles(prop.centerX, prop.centerY, prop.centerZ, 0x38bdf8, 6, 4.8);
+    if (prop.emissiveMat) {
+      prop.emissiveMat.color.setHex(0x1f2937);
+    }
+    if (prop.pointLight) {
+      prop.pointLight.intensity = 0;
+    }
+    if (prop.lightMapChannelId) {
+      ctx.level.neonLightMaps.setChannelEnabled(prop.lightMapChannelId, false);
+      ctx.level.neonLightMaps.forceRedraw();
+    }
+  }
+}
+
+export function damageDestructibleProp(
+  ctx: InteractablesContext,
+  prop: DestructiblePropEntity,
+  amount: number,
+  hitX = prop.centerX,
+  hitY = prop.centerY,
+  hitZ = prop.centerZ,
+): boolean {
+  if (prop.destroyed) return false;
+  prop.hp -= amount;
+  if (prop.hp <= 0) {
+    applyDestructibleBreak(ctx, prop, hitX, hitY, hitZ);
+    return true;
+  }
+
+  if (prop.kind === 'crate') {
+    ctx.audio.playWoodBreak(false);
+    ctx.spawnParticles(hitX, hitY, hitZ, 0xd97706, 5, 4.4);
+  } else if (prop.kind === 'glass') {
+    ctx.spawnParticles(hitX, hitY, hitZ, 0xbae6fd, 4, 4.0);
+  }
+  return false;
 }
 
 export function discoverSecret(ctx: InteractablesContext, sec: SecretPanelEntity): void {
@@ -150,77 +609,6 @@ export function unlockSecurityDoor(ctx: InteractablesContext): void {
   ctx.emitHud();
 }
 
-function interactWithProp(ctx: InteractablesContext, prop: InteractivePropEntity): void {
-  if (prop.kind === 'light') {
-    prop.toggleState = !prop.toggleState;
-    if (prop.targetLight) {
-      prop.targetLight.intensity = prop.toggleState ? (prop.baseIntensity ?? 15) : 0.7;
-    }
-    if (prop.indicatorMesh) {
-      const mat = prop.indicatorMesh.material as THREE.MeshBasicMaterial;
-      mat.color.setHex(prop.toggleState ? 0x4ade80 : 0xef4444);
-    }
-    ctx.audio.playWeaponSwitch();
-    ctx.quips.triggerProp('light', { force: true });
-    return;
-  }
-
-  if (prop.kind === 'cola') {
-    if (prop.usesLeft <= 0) {
-      ctx.audio.playEmptyClick();
-      ctx.showToast('Cola machine is empty!');
-      return;
-    }
-    prop.usesLeft--;
-    if (ctx.health < ctx.maxHealth) {
-      ctx.setHealth(Math.min(ctx.maxHealth, ctx.health + 5));
-    }
-    ctx.setPickupFlash(0.28);
-    ctx.audio.playPickup(false);
-    if (prop.usesLeft <= 0 && prop.indicatorMesh) {
-      (prop.indicatorMesh.material as THREE.MeshBasicMaterial).color.setHex(0x334155);
-    }
-    ctx.quips.triggerProp('cola', { force: true });
-    ctx.emitHud();
-    return;
-  }
-
-  if (prop.kind === 'water') {
-    if (prop.usesLeft <= 0) {
-      ctx.audio.playEmptyClick();
-      ctx.showToast('Water pipes ran dry!');
-      return;
-    }
-    prop.usesLeft--;
-    if (ctx.health < ctx.maxHealth) {
-      ctx.setHealth(Math.min(ctx.maxHealth, ctx.health + 2));
-    }
-    ctx.setPickupFlash(0.2);
-    ctx.audio.playPickup(false);
-    ctx.spawnParticles(prop.pos.x, prop.pos.y + 0.15, prop.pos.z, 0x38bdf8, 8, 3.6);
-    ctx.quips.triggerProp('water', { force: true });
-    ctx.emitHud();
-    return;
-  }
-
-  if (prop.kind === 'mirror') {
-    ctx.audio.playPickup(false);
-    ctx.quips.triggerProp('mirror', { force: true });
-    return;
-  }
-
-  if (prop.kind === 'camera') {
-    prop.toggleState = !prop.toggleState;
-    ctx.audio.playWeaponSwitch();
-    if (prop.indicatorMesh) {
-      (prop.indicatorMesh.material as THREE.MeshBasicMaterial).color.setHex(
-        prop.toggleState ? 0x38bdf8 : 0x22c55e,
-      );
-    }
-    ctx.quips.triggerProp('camera', { force: true });
-  }
-}
-
 export function tryInteract(ctx: InteractablesContext): void {
   for (const sec of ctx.level.secrets) {
     if (sec.opened) continue;
@@ -245,6 +633,11 @@ export function tryInteract(ctx: InteractablesContext): void {
     ctx.playerZ - ctx.level.doorPos.z,
   );
   if (distDoor < 4.0 && !ctx.doorUnlocked) {
+    if (ctx.isExitLockedByBoss?.()) {
+      ctx.audio.playEmptyClick();
+      ctx.showToast('DEFEAT BIO-REACTOR OVERLORD FIRST!');
+      return;
+    }
     if (ctx.hasBlueKey) {
       unlockSecurityDoor(ctx);
     } else {
@@ -259,14 +652,42 @@ export function tryInteract(ctx: InteractablesContext): void {
     ctx.playerZ - ctx.level.nukeSwitchPos.z,
   );
   if (distNuke < 3.4 && ctx.doorUnlocked) {
+    if (ctx.isExitLockedByBoss?.()) {
+      ctx.audio.playEmptyClick();
+      ctx.showToast('DEFEAT BIO-REACTOR OVERLORD FIRST!');
+      return;
+    }
     ctx.triggerSectorComplete();
     return;
   }
 
-  for (const prop of ctx.level.interactiveProps) {
+  const props = ctx.level.interactiveProps;
+  for (let i = 0; i < props.length; i++) {
+    const prop = props[i];
+    const radius = prop.radius ?? 3.4;
+    const maxDeltaY = prop.maxDeltaY ?? 2.6;
     const dist = Math.hypot(ctx.playerX - prop.pos.x, ctx.playerZ - prop.pos.z);
-    if (dist < 3.4 && Math.abs(ctx.playerY + 1.1 - prop.pos.y) < 2.6) {
-      interactWithProp(ctx, prop);
+    if (dist < radius && Math.abs(ctx.playerY + 1.1 - prop.pos.y) < maxDeltaY) {
+      if (prop.cooldownTimer > 0) return;
+      prop.cooldownTimer = prop.cooldown;
+      prop.onUse(prop, ctx);
+      return;
+    }
+  }
+
+  const plats = ctx.level.platforms;
+  for (let i = 0; i < plats.length; i++) {
+    const plat = plats[i];
+    if (plat.trigger !== 'interact') continue;
+    const near = isPlayerNearPlatformControl(ctx.playerX, ctx.playerY, ctx.playerZ, plat);
+    if (near) {
+      if (triggerPlatform(plat)) {
+        ctx.audio.playWeaponSwitch();
+        ctx.audio.playElevatorMove();
+        ctx.emitHud();
+      } else {
+        ctx.audio.playEmptyClick();
+      }
       return;
     }
   }
@@ -312,9 +733,15 @@ export function updateInteractPrompt(ctx: InteractablesContext): void {
 
   let prompt: string | null = null;
   if (distDoor < 3.8 && !ctx.doorUnlocked) {
-    prompt = ctx.hasBlueKey ? '[E] Unlock Exit Security Door' : ctx.level.doorPromptLocked;
+    prompt = ctx.isExitLockedByBoss?.()
+      ? 'Locked — Defeat Bio-Reactor Overlord First!'
+      : ctx.hasBlueKey
+        ? '[E] Unlock Exit Security Door'
+        : ctx.level.doorPromptLocked;
   } else if (distNuke < 3.2 && ctx.doorUnlocked) {
-    prompt = '[E] Smash NUKE Switch to Clear Sector';
+    prompt = ctx.isExitLockedByBoss?.()
+      ? 'NUKE Switch Sealed — Defeat Bio-Reactor Overlord!'
+      : '[E] Smash NUKE Switch to Clear Sector';
   } else {
     for (const sec of ctx.level.secrets) {
       if (sec.opened) continue;
@@ -325,13 +752,31 @@ export function updateInteractPrompt(ctx: InteractablesContext): void {
       }
     }
     if (!prompt) {
-      for (const prop of ctx.level.interactiveProps) {
+      const props = ctx.level.interactiveProps;
+      for (let i = 0; i < props.length; i++) {
+        const prop = props[i];
+        const radius = prop.radius ?? 3.4;
+        const maxDeltaY = prop.maxDeltaY ?? 2.6;
         const d = Math.hypot(ctx.playerX - prop.pos.x, ctx.playerZ - prop.pos.z);
-        if (d < 3.4 && Math.abs(ctx.playerY + 1.1 - prop.pos.y) < 2.6) {
-          if ((prop.kind === 'cola' || prop.kind === 'water') && prop.usesLeft <= 0) {
-            prompt = prop.kind === 'cola' ? 'Cola Machine Empty' : 'Water Source Dry';
+        if (d < radius && Math.abs(ctx.playerY + 1.1 - prop.pos.y) < maxDeltaY) {
+          prompt = resolvePropPrompt(prop, ctx);
+          if (prompt) break;
+        }
+      }
+    }
+    if (!prompt) {
+      const plats = ctx.level.platforms;
+      for (let i = 0; i < plats.length; i++) {
+        const plat = plats[i];
+        if (plat.trigger !== 'interact') continue;
+        const near = isPlayerNearPlatformControl(ctx.playerX, ctx.playerY, ctx.playerZ, plat);
+        if (near) {
+          if (plat.state === 'idle_start') {
+            prompt = near === 'onboard' ? `[E] ${plat.label} — Ride Up` : `[E] Call ${plat.label}`;
+          } else if (plat.state === 'idle_end') {
+            prompt = near === 'onboard' ? `[E] ${plat.label} — Ride Down` : `[E] Call ${plat.label}`;
           } else {
-            prompt = prop.prompt;
+            prompt = `${plat.label} in Motion...`;
           }
           break;
         }
@@ -405,6 +850,34 @@ export function updatePickups(ctx: InteractablesContext): void {
             quipShown = ctx.quips.trigger('pickup_weapon', { force: true }) !== null;
           }
         }
+      } else if (p.type === 'weapon_shrinker') {
+        const isNew = !ctx.ownedWeapons.shrinker;
+        if (isNew || ctx.ammo.shrinker < WEAPONS.shrinker.maxAmmo) {
+          ctx.ownedWeapons.shrinker = true;
+          ctx.ammo.shrinker = Math.min(WEAPONS.shrinker.maxAmmo, ctx.ammo.shrinker + 20);
+          taken = true;
+          ctx.addScore(300);
+          msg = isNew ? 'WEAPON COLLECTED: MICROWAVE SHRINKER [8]! Shrink and stomp em!' : '+20 Shrinker Core Cells';
+          ctx.audio.playPickup(true);
+          if (isNew) {
+            ctx.selectWeapon('shrinker');
+            quipShown = ctx.quips.trigger('pickup_weapon', { force: true }) !== null;
+          }
+        }
+      } else if (p.type === 'weapon_tripbomb') {
+        const isNew = !ctx.ownedWeapons.tripbomb;
+        if (isNew || ctx.ammo.tripbomb < WEAPONS.tripbomb.maxAmmo) {
+          ctx.ownedWeapons.tripbomb = true;
+          ctx.ammo.tripbomb = Math.min(WEAPONS.tripbomb.maxAmmo, ctx.ammo.tripbomb + 5);
+          taken = true;
+          ctx.addScore(300);
+          msg = isNew ? 'WEAPON COLLECTED: LASER TRIPBOMBS [9]! Plant on walls!' : '+5 Laser Tripbombs';
+          ctx.audio.playPickup(true);
+          if (isNew) {
+            ctx.selectWeapon('tripbomb');
+            quipShown = ctx.quips.trigger('pickup_weapon', { force: true }) !== null;
+          }
+        }
       } else if (p.type === 'medkit' && ctx.health < ctx.maxHealth) {
         ctx.setHealth(Math.min(ctx.maxHealth, ctx.health + 25));
         taken = true;
@@ -452,6 +925,29 @@ export function updatePickups(ctx: InteractablesContext): void {
         taken = true;
         msg = '+30 Devastator Micro-Rockets';
         ctx.audio.playPickup(false);
+      } else if (p.type === 'shrinker_ammo' && ctx.ammo.shrinker < WEAPONS.shrinker.maxAmmo) {
+        ctx.ammo.shrinker = Math.min(WEAPONS.shrinker.maxAmmo, ctx.ammo.shrinker + 15);
+        taken = true;
+        msg = '+15 Shrinker Core Cells';
+        ctx.audio.playPickup(false);
+      } else if (p.type === 'tripbomb_ammo' && ctx.ammo.tripbomb < WEAPONS.tripbomb.maxAmmo) {
+        ctx.ammo.tripbomb = Math.min(WEAPONS.tripbomb.maxAmmo, ctx.ammo.tripbomb + 3);
+        taken = true;
+        msg = '+3 Laser Tripbombs';
+        ctx.audio.playPickup(false);
+      } else if (
+        p.type === 'item_medkit' ||
+        p.type === 'item_holo' ||
+        p.type === 'item_nightvision' ||
+        p.type === 'item_jetpack' ||
+        p.type === 'item_scuba'
+      ) {
+        const resMsg = ctx.collectInventoryItem?.(p.type) ?? null;
+        if (resMsg) {
+          taken = true;
+          msg = resMsg;
+          ctx.audio.playPickup(p.type === 'item_holo' || p.type === 'item_jetpack' || p.type === 'item_scuba');
+        }
       }
 
       if (taken) {

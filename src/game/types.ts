@@ -1,4 +1,12 @@
-export type GamePhase = 'title' | 'playing' | 'paused' | 'sector_clear' | 'gameover' | 'victory';
+export type GamePhase =
+  | 'title'
+  | 'playing'
+  | 'paused'
+  | 'sector_clear'
+  | 'gameover'
+  | 'victory'
+  | 'save_load'
+  | 'settings';
 
 export type Difficulty = 'pieceOfCake' | 'letsRock' | 'comeGetSome';
 
@@ -9,9 +17,18 @@ export type WeaponId =
   | 'rpg'
   | 'pipebomb'
   | 'freezer'
-  | 'devastator';
+  | 'devastator'
+  | 'shrinker'
+  | 'tripbomb';
 
-export type EnemyType = 'trooper' | 'pigcop' | 'octabrain';
+export type EnemyType =
+  | 'trooper'
+  | 'pigcop'
+  | 'octabrain'
+  | 'enforcer'
+  | 'commander'
+  | 'sentry'
+  | 'boss';
 
 export type CustomAudioSlot =
   | 'music'
@@ -27,6 +44,10 @@ export type CustomAudioSlot =
   | 'pigcop'
   | 'trooper'
   | 'octabrain'
+  | 'enforcer'
+  | 'commander'
+  | 'sentry'
+  | 'boss'
   | 'pickup'
   | 'secret'
   | 'oneliner';
@@ -41,10 +62,31 @@ export type PickupType =
   | 'pipebomb_ammo'
   | 'freezer_ammo'
   | 'devastator_ammo'
+  | 'shrinker_ammo'
+  | 'tripbomb_ammo'
   | 'weapon_pipebomb'
   | 'weapon_freezer'
   | 'weapon_devastator'
+  | 'weapon_shrinker'
+  | 'weapon_tripbomb'
+  | 'item_medkit'
+  | 'item_holo'
+  | 'item_nightvision'
+  | 'item_jetpack'
+  | 'item_scuba'
   | 'blue_key';
+
+export type InventoryItemId = 'medkit' | 'holo_decoy' | 'night_vision' | 'jetpack' | 'scuba';
+
+export interface InventoryItemSnapshot {
+  id: InventoryItemId;
+  name: string;
+  shortTag: string;
+  charge: number;
+  maxCharge: number;
+  isCount: boolean;
+  active: boolean;
+}
 
 export interface WeaponDef {
   id: WeaponId;
@@ -163,6 +205,35 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     isProjectile: true,
     collectible: true,
   },
+  shrinker: {
+    id: 'shrinker',
+    slot: 8,
+    name: 'Microwave Shrinker',
+    fireRate: 3.5,
+    damage: 10,
+    pellets: 1,
+    spread: 0.015,
+    ammoPerShot: 1,
+    maxAmmo: 50,
+    recoilKick: 0.12,
+    shake: 0.1,
+    isProjectile: true,
+    collectible: true,
+  },
+  tripbomb: {
+    id: 'tripbomb',
+    slot: 9,
+    name: 'Laser Tripbomb',
+    fireRate: 1.5,
+    damage: 250,
+    pellets: 1,
+    spread: 0.01,
+    ammoPerShot: 1,
+    maxAmmo: 10,
+    recoilKick: 0.15,
+    shake: 0.12,
+    collectible: true,
+  },
 };
 
 export const WEAPON_ORDER: WeaponId[] = [
@@ -173,6 +244,8 @@ export const WEAPON_ORDER: WeaponId[] = [
   'pipebomb',
   'freezer',
   'devastator',
+  'shrinker',
+  'tripbomb',
 ];
 
 export interface DifficultyConfig {
@@ -222,6 +295,41 @@ export interface AutomapRect {
   kind: 'wall' | 'low' | 'crawl' | 'secret';
 }
 
+export interface AutomapEnemyMarker {
+  x: number;
+  z: number;
+  type: EnemyType;
+}
+
+export interface AutomapElevatorMarker {
+  id: string;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  y: number;
+  minY: number;
+  maxY: number;
+  moving: boolean;
+}
+
+export interface AutomapTrainMarker {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  moving: boolean;
+  warning: boolean;
+}
+
+export interface AutomapWaterMarker {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  label: string;
+}
+
 export interface AutomapSnapshot {
   bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
   playerX: number;
@@ -237,6 +345,19 @@ export interface AutomapSnapshot {
     minZ: number;
     maxZ: number;
   }>;
+  elevators?: AutomapElevatorMarker[];
+  train?: AutomapTrainMarker | null;
+  waterZones?: AutomapWaterMarker[];
+  enemies?: AutomapEnemyMarker[];
+  enemyScanRemaining?: number;
+}
+
+export interface BossHudSnapshot {
+  active: boolean;
+  name: string;
+  hp: number;
+  maxHp: number;
+  phase: 1 | 2 | 3;
 }
 
 export interface HudSnapshot {
@@ -251,6 +372,17 @@ export interface HudSnapshot {
   maxArmor: number;
   jetpackFuel: number;
   jetpackActive: boolean;
+  jetpackArmed: boolean;
+  activeItem: InventoryItemId;
+  inventoryItems: InventoryItemSnapshot[];
+  nightVisionActive: boolean;
+  nightVisionBattery: number;
+  holoDecoyRemaining: number;
+  underwater: boolean;
+  headSubmerged: boolean;
+  oxygen: number;
+  scubaActive: boolean;
+  scubaCharge: number;
   crouching: boolean;
   automapOpen: boolean;
   automap: AutomapSnapshot | null;
@@ -280,10 +412,27 @@ export interface HudSnapshot {
   damageFlash: number;
   pickupFlash: number;
   activeHazard: 'none' | 'toxic' | 'fire';
+  rampageActive: boolean;
+  rampageStreak: number;
+  rampageRatio: number;
+  themeSongPlaying: boolean;
   muted: boolean;
   musicEnabled: boolean;
   difficulty: Difficulty;
   customAudioMap: Partial<Record<CustomAudioSlot, string>>;
+  boss?: BossHudSnapshot | null;
+  volume: number;
+  mouseSensitivity: number;
+  crosshairStyle: 'classic' | 'dot' | 'cross';
+  saveSlots: Array<{
+    slotId: number | 'quick' | 'auto';
+    exists: boolean;
+    sectorIndex?: number;
+    sectorTitle?: string;
+    timestamp?: number;
+    score?: number;
+  }>;
+  unlockedMaxSector: number;
 }
 
 export interface AABBCollider {
@@ -306,4 +455,6 @@ export interface FloorZone {
   rampAxis?: 'x' | 'z';
   yStart?: number;
   yEnd?: number;
+  // Allows recessed basins below y=0 (e.g., drainage canals)
+  recessedFloor?: boolean;
 }

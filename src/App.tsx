@@ -18,6 +18,23 @@ const INITIAL_HUD: HudSnapshot = {
   maxArmor: 100,
   jetpackFuel: 100,
   jetpackActive: false,
+  jetpackArmed: false,
+  activeItem: 'medkit',
+  inventoryItems: [
+    { id: 'medkit', name: 'Portable Medkit', shortTag: 'MEDKIT', charge: 50, maxCharge: 100, isCount: false, active: false },
+    { id: 'holo_decoy', name: 'Holo-Duke Decoy', shortTag: 'HOLO', charge: 1, maxCharge: 5, isCount: true, active: false },
+    { id: 'night_vision', name: 'Night Vision Goggles', shortTag: 'NVG', charge: 100, maxCharge: 100, isCount: false, active: false },
+    { id: 'jetpack', name: 'Jetpack Thruster', shortTag: 'JETPK', charge: 100, maxCharge: 100, isCount: false, active: false },
+    { id: 'scuba', name: 'Scuba Gear', shortTag: 'SCUBA', charge: 0, maxCharge: 100, isCount: false, active: false },
+  ],
+  nightVisionActive: false,
+  nightVisionBattery: 100,
+  holoDecoyRemaining: 0,
+  underwater: false,
+  headSubmerged: false,
+  oxygen: 100,
+  scubaActive: false,
+  scubaCharge: 0,
   crouching: false,
   automapOpen: false,
   automap: null,
@@ -30,6 +47,8 @@ const INITIAL_HUD: HudSnapshot = {
     pipebomb: false,
     freezer: false,
     devastator: false,
+    shrinker: false,
+    tripbomb: false,
   },
   ammo: {
     pistol: 999,
@@ -39,6 +58,8 @@ const INITIAL_HUD: HudSnapshot = {
     pipebomb: 0,
     freezer: 0,
     devastator: 0,
+    shrinker: 0,
+    tripbomb: 0,
   },
   activePipeBombs: 0,
   hasBlueKey: false,
@@ -63,10 +84,20 @@ const INITIAL_HUD: HudSnapshot = {
   damageFlash: 0,
   pickupFlash: 0,
   activeHazard: 'none',
+  rampageActive: false,
+  rampageStreak: 0,
+  rampageRatio: 0,
+  themeSongPlaying: false,
   muted: false,
   musicEnabled: true,
   difficulty: 'letsRock',
   customAudioMap: {},
+  boss: null,
+  volume: 1.0,
+  mouseSensitivity: 1.0,
+  crosshairStyle: 'classic',
+  saveSlots: [],
+  unlockedMaxSector: 0,
 };
 
 export default function App() {
@@ -124,7 +155,15 @@ export default function App() {
   };
   const handleToggleMute = () => engineRef.current?.toggleMute();
   const handleToggleMusic = () => engineRef.current?.toggleMusic();
+  const handleToggleThemeSong = () => engineRef.current?.toggleThemeSong();
   const handlePause = () => engineRef.current?.pauseGame();
+  const handleSaveGame = (slotId: number | 'quick' | 'auto') => engineRef.current?.saveGame(slotId);
+  const handleLoadGame = (slotId: number | 'quick' | 'auto') => engineRef.current?.loadGame(slotId);
+  const handleOpenSaveLoad = () => engineRef.current?.openSaveLoadMenu();
+  const handleOpenSettings = () => engineRef.current?.openSettingsMenu();
+  const handleSetVolume = (v: number) => engineRef.current?.setVolume(v);
+  const handleSetMouseSensitivity = (s: number) => engineRef.current?.setMouseSensitivity(s);
+  const handleSetCrosshairStyle = (style: 'classic' | 'dot' | 'cross') => engineRef.current?.setCrosshairStyle(style);
   const handleLoadAudioFiles = async (files: FileList | File[]) =>
     (await engineRef.current?.loadCustomAudioFiles(files)) ?? 0;
   const handleLoadAudioSlot = async (slot: CustomAudioSlot, file: File) =>
@@ -159,9 +198,17 @@ export default function App() {
         onRestart={handleRestart}
         onReturnTitle={handleReturnTitle}
         onToggleMute={handleToggleMute}
+        onToggleThemeSong={handleToggleThemeSong}
         onLoadAudioFiles={handleLoadAudioFiles}
         onLoadAudioSlot={handleLoadAudioSlot}
         onClearAudio={handleClearAudio}
+        onSaveGame={handleSaveGame}
+        onLoadGame={handleLoadGame}
+        onOpenSaveLoad={handleOpenSaveLoad}
+        onOpenSettings={handleOpenSettings}
+        onSetVolume={handleSetVolume}
+        onSetMouseSensitivity={handleSetMouseSensitivity}
+        onSetCrosshairStyle={handleSetCrosshairStyle}
       />
     </main>
   );
