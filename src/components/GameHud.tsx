@@ -1,36 +1,24 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Volume2, VolumeX, Music, Pause, Crosshair } from 'lucide-react';
 import { HudSnapshot, WEAPON_ORDER, WEAPONS, WeaponId } from '../game/types';
+import { CrosshairStyle, formatKeyCode } from '../game/settings';
 import { AutomapOverlay } from './AutomapOverlay';
 
-export type CrosshairStyle = 'cross' | 'dot' | 'circle' | 'minimal';
-
 const CROSSHAIR_STYLES: Array<{ id: CrosshairStyle; label: string }> = [
+  { id: 'classic', label: 'CLASSIC' },
   { id: 'cross', label: 'CROSS' },
   { id: 'dot', label: 'DOT' },
   { id: 'circle', label: 'CIRCLE' },
   { id: 'minimal', label: 'MINIMAL' },
 ];
 
-const CROSSHAIR_STORAGE_KEY = 'nuke3d_crosshair_style';
-
-function loadSavedCrosshair(): CrosshairStyle {
-  try {
-    const saved = window.localStorage.getItem(CROSSHAIR_STORAGE_KEY);
-    if (saved === 'cross' || saved === 'dot' || saved === 'circle' || saved === 'minimal') {
-      return saved;
-    }
-  } catch {
-    // Ignore storage access errors
-  }
-  return 'cross';
-}
-
 interface GameHudProps {
   hud: HudSnapshot;
   onToggleMute: () => void;
   onToggleMusic: () => void;
   onPause: () => void;
+  onSetCrosshairStyle: (style: CrosshairStyle) => void;
+  onCycleCrosshairStyle: () => void;
 }
 
 const WEAPON_SHORT: Record<WeaponId, string> = {
@@ -112,6 +100,22 @@ function renderCrosshairGlyph(style: CrosshairStyle): React.ReactNode {
         </>
       );
     case 'cross':
+      return (
+        <>
+          <path
+            d="M15 5h2v8h-2zM15 19h2v8h-2zM5 15h8v2H5zM19 15h8v2h-8z"
+            fill="#000000"
+            fillOpacity="0.68"
+            transform="translate(1 1)"
+          />
+          <rect x="15" y="5" width="2" height="8" fill="#38bdf8" />
+          <rect x="15" y="19" width="2" height="8" fill="#38bdf8" />
+          <rect x="5" y="15" width="8" height="2" fill="#38bdf8" />
+          <rect x="19" y="15" width="8" height="2" fill="#38bdf8" />
+          <rect x="15" y="15" width="2" height="2" fill="#ffffff" />
+        </>
+      );
+    case 'classic':
     default:
       return (
         <>
@@ -136,32 +140,11 @@ export const GameHud: React.FC<GameHudProps> = ({
   onToggleMute,
   onToggleMusic,
   onPause,
+  onSetCrosshairStyle,
+  onCycleCrosshairStyle,
 }) => {
-  const [crosshairStyle, setCrosshairStyle] = useState<CrosshairStyle>(loadSavedCrosshair);
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
-
-  const selectCrosshair = (next: CrosshairStyle) => {
-    setCrosshairStyle(next);
-    try {
-      window.localStorage.setItem(CROSSHAIR_STORAGE_KEY, next);
-    } catch {
-      // Ignore storage access errors
-    }
-  };
-
-  const cycleCrosshair = () => {
-    setCrosshairStyle((prev) => {
-      const idx = CROSSHAIR_STYLES.findIndex((s) => s.id === prev);
-      const next = CROSSHAIR_STYLES[(idx + 1) % CROSSHAIR_STYLES.length].id;
-      try {
-        window.localStorage.setItem(CROSSHAIR_STORAGE_KEY, next);
-      } catch {
-        // Ignore storage access errors
-      }
-      return next;
-    });
-  };
 
   // Close crosshair menu automatically if pointer lock engages or phase leaves playing
   useEffect(() => {
@@ -169,18 +152,6 @@ export const GameHud: React.FC<GameHudProps> = ({
       setMenuOpen(false);
     }
   }, [hud.pointerLocked, hud.phase]);
-
-  // Quick X hotkey to cycle retro crosshair styles during active gameplay
-  useEffect(() => {
-    if (hud.phase !== 'playing') return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.code === 'KeyX' && !e.repeat) {
-        cycleCrosshair();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [hud.phase]);
 
   // Dismiss dropdown when clicking outside the crosshair menu
   useEffect(() => {
@@ -196,9 +167,11 @@ export const GameHud: React.FC<GameHudProps> = ({
 
   if (hud.phase !== 'playing') return null;
 
+  const crosshairStyle = hud.crosshairStyle;
   const activeCrosshairLabel =
-    CROSSHAIR_STYLES.find((s) => s.id === crosshairStyle)?.label ?? 'CROSS';
+    CROSSHAIR_STYLES.find((s) => s.id === crosshairStyle)?.label ?? 'CLASSIC';
 
+  const b = hud.settings.controls.bindings;
   const activeDef = WEAPONS[hud.weapon];
   const ammoText = activeDef.infiniteAmmo ? 'INF' : String(hud.ammo[hud.weapon]);
   const objectiveText = hud.objectiveText;
@@ -321,14 +294,39 @@ export const GameHud: React.FC<GameHudProps> = ({
           </div>
         </div>
 
-        {/* Classic Beveled Steel Control Buttons */}
+        {/* Classic Beveled Steel Control Buttons + Optional FPS / Godmode Readout */}
         <div className="pointer-events-auto flex items-center gap-1.5">
+          {hud.loadingSector && (
+            <div
+              className="h-8 px-2.5 flex items-center border-2 border-amber-400 text-[10px] font-mono-hud font-black uppercase tracking-widest text-amber-300"
+              style={{ backgroundColor: 'rgba(14, 16, 20, 0.9)' }}
+            >
+              LOADING SECTOR...
+            </div>
+          )}
+          {hud.godMode && (
+            <div
+              className="h-8 px-2.5 flex items-center border-2 border-emerald-400 text-[10px] font-mono-hud font-black uppercase tracking-widest text-emerald-300"
+              style={{ backgroundColor: 'rgba(6, 24, 14, 0.9)' }}
+            >
+              GODMODE
+            </div>
+          )}
+          {hud.settings.graphics.showFps && (
+            <div
+              className="h-8 px-2.5 flex items-center border-2 border-[#171a20] text-[11px] font-mono-hud font-bold text-emerald-300 tabular-nums whitespace-nowrap"
+              style={{ backgroundColor: 'rgba(10, 12, 16, 0.88)' }}
+            >
+              {hud.fps} FPS · {hud.frameMs.toFixed(1)} ms
+            </div>
+          )}
+
           {/* Retro Crosshair Selector Menu */}
           <div ref={menuRef} className="relative">
             <button
               type="button"
               onClick={() => setMenuOpen((open) => !open)}
-              title="Crosshair Style Menu (Press X to cycle)"
+              title={`Crosshair Style Menu (Press ${formatKeyCode(b.crosshairCycle)} to cycle)`}
               aria-label="Crosshair Style Menu"
               aria-expanded={menuOpen}
               className={`h-8 px-2.5 flex items-center gap-1.5 text-[11px] font-mono-hud font-bold uppercase tracking-wider border-2 cursor-pointer ${
@@ -349,7 +347,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               >
                 <div className="px-1.5 pb-1 mb-1 border-b border-[#1b1f27] flex items-center justify-between text-[10px] font-mono-hud font-extrabold tracking-widest text-zinc-300 uppercase">
                   <span>CROSSHAIR</span>
-                  <span className="text-amber-400">[X]</span>
+                  <span className="text-amber-400">[{formatKeyCode(b.crosshairCycle)}]</span>
                 </div>
                 <div className="flex flex-col gap-1">
                   {CROSSHAIR_STYLES.map((style) => {
@@ -359,7 +357,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                         key={style.id}
                         type="button"
                         onClick={() => {
-                          selectCrosshair(style.id);
+                          onSetCrosshairStyle(style.id);
                           setMenuOpen(false);
                         }}
                         className={`w-full px-2 py-1.5 flex items-center justify-between border text-[11px] font-mono-hud font-bold uppercase tracking-wider cursor-pointer ${
@@ -388,11 +386,11 @@ export const GameHud: React.FC<GameHudProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={cycleCrosshair}
+                  onClick={onCycleCrosshairStyle}
                   className="mt-1.5 w-full py-1 border border-[#191d24] text-[10px] font-mono-hud font-extrabold uppercase tracking-widest text-amber-300 hover:text-amber-200 cursor-pointer"
                   style={wellStyle}
                 >
-                  CYCLE NEXT [X]
+                  CYCLE NEXT [{formatKeyCode(b.crosshairCycle)}]
                 </button>
               </div>
             )}
@@ -414,7 +412,7 @@ export const GameHud: React.FC<GameHudProps> = ({
           <button
             type="button"
             onClick={onToggleMute}
-            title={hud.muted ? 'Unmute Audio (M)' : 'Mute Audio (M)'}
+            title={hud.muted ? `Unmute Audio (${formatKeyCode(b.mute)})` : `Mute Audio (${formatKeyCode(b.mute)})`}
             aria-label={hud.muted ? 'Unmute Audio' : 'Mute Audio'}
             className="h-8 w-8 flex items-center justify-center border-2 border-[#171a20] text-amber-200 hover:text-amber-300 cursor-pointer"
             style={steelPlateStyle}
@@ -424,13 +422,13 @@ export const GameHud: React.FC<GameHudProps> = ({
           <button
             type="button"
             onClick={onPause}
-            title="Pause Game (Esc)"
+            title={`Pause Game (${formatKeyCode(b.pause)})`}
             aria-label="Pause Game"
             className="h-8 px-2.5 flex items-center gap-1.5 text-[11px] font-mono-hud font-bold uppercase tracking-wider border-2 border-[#171a20] text-amber-200 hover:text-amber-300 cursor-pointer"
             style={steelPlateStyle}
           >
             <Pause className="w-3.5 h-3.5" />
-            <span className="whitespace-nowrap">ESC</span>
+            <span className="whitespace-nowrap">{formatKeyCode(b.pause)}</span>
           </button>
         </div>
       </div>
@@ -661,7 +659,7 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
             {hud.underwater && (
               <div className="mt-1 text-[9px] font-mono-hud font-bold uppercase tracking-wider text-sky-200/80 text-center">
-                [SPACE] SWIM UP · [CTRL] DIVE DOWN
+                [{formatKeyCode(b.jump)}] SWIM UP · [{formatKeyCode(b.crouchHold)}] DIVE DOWN
               </div>
             )}
           </div>
@@ -674,12 +672,20 @@ export const GameHud: React.FC<GameHudProps> = ({
             CROUCHING
           </div>
         )}
-        {!hud.pointerLocked && (
+        {(!hud.pointerLockSupported || hud.pointerLockBlocked) && (
+          <div
+            className="px-3 py-1 border border-amber-500/80 text-[11px] font-mono-hud text-amber-200 whitespace-nowrap"
+            style={{ backgroundColor: 'rgba(24, 16, 8, 0.92)' }}
+          >
+            POINTER LOCK UNAVAILABLE — DRAG MOUSE OR USE [{formatKeyCode(b.turnLeft)}/{formatKeyCode(b.turnRight)}] TO AIM
+          </div>
+        )}
+        {!hud.pointerLocked && hud.pointerLockSupported && !hud.pointerLockBlocked && (
           <div
             className="px-3 py-1 border border-zinc-600 text-[11px] font-mono-hud text-zinc-200 whitespace-nowrap"
             style={{ backgroundColor: 'rgba(10, 12, 16, 0.85)' }}
           >
-            CLICK SCENE AIM · WASD MOVE · [ / ] ITEM · ENTER/G USE · E INTERACT · TAB MAP · 1-9 WEAPONS · F BOOT · SPACE JUMP
+            CLICK SCENE AIM · {formatKeyCode(b.moveForward)}/{formatKeyCode(b.moveLeft)}/{formatKeyCode(b.moveBackward)}/{formatKeyCode(b.moveRight)} MOVE · {formatKeyCode(b.inventoryPrev)}/{formatKeyCode(b.inventoryNext)} ITEM · {formatKeyCode(b.inventoryUse)} USE · {formatKeyCode(b.interact)} INTERACT · {formatKeyCode(b.automap)} MAP · 1-9 WEAPONS · {formatKeyCode(b.kick)} BOOT · {formatKeyCode(b.jump)} JUMP
           </div>
         )}
       </div>
@@ -899,7 +905,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                     isOn ? 'border-emerald-400' : 'border-[#191d24]'
                   }`}
                   style={wellStyle}
-                  title="Inventory Item: [ / ] to cycle · Enter or G to activate"
+                  title={`Inventory Item: ${formatKeyCode(b.inventoryPrev)} / ${formatKeyCode(b.inventoryNext)} to cycle · Enter or ${formatKeyCode(b.inventoryUse)} to activate`}
                 >
                   <div className="flex items-center justify-between gap-1 text-[10px] font-mono-hud font-black leading-none">
                     <span style={{ color: barColor }}>
@@ -920,7 +926,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                   </div>
                 </div>
                 <span className="mt-0.5 text-[9px] font-mono-hud font-extrabold tracking-[0.1em] text-[#d4dbe6] uppercase whitespace-nowrap">
-                  [ / ] ITEM · ENT/G
+                  {formatKeyCode(b.inventoryPrev)}/{formatKeyCode(b.inventoryNext)} ITEM · {formatKeyCode(b.inventoryUse)}
                 </span>
               </div>
             );
@@ -965,31 +971,47 @@ export const GameHud: React.FC<GameHudProps> = ({
             </span>
           </div>
 
-          {/* 6. ACCESS KEYCARD SLOT */}
+          {/* 6. ACCESS KEYCARD SLOTS (BLUE & RED) */}
           <div className="flex flex-col items-center shrink-0">
             <div
-              className="w-[54px] sm:w-[62px] h-[42px] border border-[#191d24] flex items-center justify-center"
+              className="w-[92px] sm:w-[104px] h-[42px] border border-[#191d24] flex items-center justify-center gap-1.5 px-1"
               style={wellStyle}
             >
               <div
-                className={`w-9 h-6 border flex flex-col items-center justify-center ${
+                className={`w-10 h-6 border flex flex-col items-center justify-center ${
                   hud.hasBlueKey
                     ? 'border-sky-300 bg-sky-500 text-white'
                     : 'border-zinc-800 bg-zinc-950 text-zinc-700'
                 }`}
                 style={
                   hud.hasBlueKey
-                    ? { boxShadow: '0 0 10px rgba(56, 189, 248, 0.75)' }
+                    ? { boxShadow: '0 0 8px rgba(56, 189, 248, 0.75)' }
                     : undefined
                 }
               >
-                <span className="text-[9px] font-mono-hud font-black leading-none">
+                <span className="text-[8px] font-mono-hud font-black leading-none">
                   {hud.hasBlueKey ? 'BLUE' : '---'}
+                </span>
+              </div>
+              <div
+                className={`w-10 h-6 border flex flex-col items-center justify-center ${
+                  hud.hasRedKey
+                    ? 'border-red-400 bg-red-600 text-white'
+                    : 'border-zinc-800 bg-zinc-950 text-zinc-700'
+                }`}
+                style={
+                  hud.hasRedKey
+                    ? { boxShadow: '0 0 8px rgba(239, 68, 68, 0.75)' }
+                    : undefined
+                }
+              >
+                <span className="text-[8px] font-mono-hud font-black leading-none">
+                  {hud.hasRedKey ? 'RED' : '---'}
                 </span>
               </div>
             </div>
             <span className="mt-0.5 text-[10px] font-mono-hud font-extrabold tracking-[0.14em] text-[#d4dbe6] uppercase">
-              KEY
+              KEYS
             </span>
           </div>
         </div>

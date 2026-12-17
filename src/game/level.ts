@@ -1,5 +1,7 @@
 import * as THREE from 'three';
-import { AABBCollider, FloorZone, PickupType, SectorConfig } from './types';
+import { AABBCollider, FloorZone, PickupType } from './types';
+import { SECTORS } from './sectors';
+export { SECTORS };
 import { ProceduralTextureSet } from './textures';
 import {
   createCinemaTicketBoothModel,
@@ -49,6 +51,24 @@ export interface SecretPanelEntity {
   discovered: boolean;
 }
 
+export interface KeyDoorEntity {
+  id: string;
+  keyColor: 'blue' | 'red';
+  label: string;
+  mesh: THREE.Mesh;
+  collider: AABBCollider;
+  light?: THREE.PointLight;
+  baseY: number;
+  minY: number;
+  maxY: number;
+  slideHeight: number;
+  interactPos: THREE.Vector3;
+  unlocked: boolean;
+  openAmount: number;
+  lockedToast: string;
+  unlockedToast: string;
+}
+
 export interface LevelData {
   levelGroup: THREE.Group;
   colliders: AABBCollider[];
@@ -65,6 +85,7 @@ export interface LevelData {
   policeLights: THREE.PointLight[];
   neonLightMaps: DynamicNeonLightMapSystem;
   secrets: SecretPanelEntity[];
+  keyDoors?: KeyDoorEntity[];
   interactiveProps: InteractivePropEntity[];
   destructibles: DestructiblePropEntity[];
   platforms: MovingPlatformEntity[];
@@ -78,6 +99,9 @@ export interface LevelData {
   objectiveNeedNuke: string;
   doorLockToast: string;
   doorPromptLocked: string;
+  exitDoorKeyColor?: 'blue' | 'red';
+  scoreboardHazardBounds?: { minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number; isActive: () => boolean };
+  onBossDefeated?: () => void;
   titleCamOrbit: { centerX: number; centerZ: number; radiusX: number; radiusZ: number; baseY: number };
   titleCamTarget: { x: number; y: number; z: number };
   dispose: () => void;
@@ -145,54 +169,6 @@ export function disposeLevelResources(
   neonLightMaps.dispose();
 }
 
-export const SECTORS: SectorConfig[] = [
-  {
-    index: 1,
-    title: 'Hollywood Rooftops',
-    subtitle: 'E1L1 · Starlite Cinema Block',
-    spawns: [
-      { type: 'trooper', x: -8, y: 0, z: 10 },
-      { type: 'trooper', x: 4, y: 0, z: 8 },
-      { type: 'trooper', x: -2, y: 0, z: -8 },
-      { type: 'pigcop', x: 10, y: 0, z: -2 },
-      { type: 'trooper', x: -8, y: 0, z: -20 },
-      { type: 'pigcop', x: 7, y: 0, z: -21 },
-      { type: 'trooper', x: 0, y: 3.0, z: -24 },
-      { type: 'pigcop', x: 18, y: 0, z: 6 },
-      { type: 'enforcer', x: 16.5, y: 0, z: -8 },
-      { type: 'sentry', x: -11, y: 0, z: -6 },
-      { type: 'commander', x: 0, y: 0, z: -19.5 },
-    ],
-  },
-  {
-    index: 2,
-    title: 'Red Light Metro',
-    subtitle: 'E1L2 · Toxic Subway & Bio-Foundry',
-    spawns: [
-      { type: 'trooper', x: -13.5, y: 0, z: 4.0 },
-      { type: 'trooper', x: -19.8, y: 0.45, z: -1.5 },
-      { type: 'pigcop', x: -7.5, y: 0, z: -4.0 },
-      { type: 'trooper', x: 2.0, y: 2.4, z: 6.0 },
-      { type: 'pigcop', x: 12.2, y: 0, z: 2.5 },
-      { type: 'octabrain', x: 2.0, y: 2.4, z: -5.0 },
-      { type: 'pigcop', x: -6.5, y: 0, z: -18.5 },
-      { type: 'trooper', x: 7.5, y: 0, z: -18.5 },
-      { type: 'octabrain', x: -3.5, y: 2.6, z: -33.6 },
-      { type: 'pigcop', x: 16.2, y: 0, z: -6.0 },
-      { type: 'octabrain', x: 23.0, y: 0, z: -2.0 },
-      { type: 'enforcer', x: -8.0, y: 0, z: 6.5 },
-      { type: 'enforcer', x: 14.5, y: 0, z: 8.0 },
-      { type: 'enforcer', x: -3.5, y: 0, z: -24.0 },
-      { type: 'sentry', x: -14.0, y: 0, z: 0.0 },
-      { type: 'sentry', x: 8.0, y: 2.4, z: 6.0 },
-      { type: 'sentry', x: 16.5, y: 0, z: -10.5 },
-      { type: 'sentry', x: 5.5, y: 0, z: -22.5 },
-      { type: 'commander', x: 15.5, y: 0, z: 0.5 },
-      { type: 'commander', x: 2.0, y: 0, z: -10.5 },
-      { type: 'boss', x: 1.0, y: 0, z: -28.0 },
-    ],
-  },
-];
 
 export function buildHollywoodLevel(textures: ProceduralTextureSet): LevelData {
   const levelGroup = new THREE.Group();
@@ -1572,14 +1548,13 @@ export function buildHollywoodLevel(textures: ProceduralTextureSet): LevelData {
     { type: 'rockets', x: 15.5, y: 1.4, z: 13.8 },
     { type: 'shells', x: 10.5, y: 0, z: -13.0 },
     { type: 'medkit', x: 10.5, y: 0, z: -20.5 },
-    { type: 'atomic', x: -10.5, y: 3.0, z: -26.5 },
+    { type: 'medkit', x: -10.5, y: 3.0, z: -26.5 },
     { type: 'rockets', x: 10.5, y: 3.0, z: -26.5 },
     // Objective: Blue Access Keycard on Cinema Mezzanine!
     { type: 'blue_key', x: 0, y: 3.0, z: -26.2 },
 
     // SECRET #1 STASH — Rooftop Cryo Duct (Collectible Weapon: Freezethrower!)
     { type: 'weapon_freezer', x: -22.0, y: 3.2, z: -13.6 },
-    { type: 'armor', x: -23.8, y: 3.2, z: -12.4 },
     { type: 'freezer_ammo', x: -20.2, y: 3.2, z: -12.4 },
 
     // SECRET #2 STASH — Starlite VIP Backstage Poster Vault (Collectible Weapon: Pipe Bombs!)
@@ -1591,22 +1566,17 @@ export function buildHollywoodLevel(textures: ProceduralTextureSet): LevelData {
     { type: 'weapon_devastator', x: -6.0, y: 0, z: 21.0 },
     { type: 'devastator_ammo', x: -7.6, y: 0, z: 19.6 },
     { type: 'armor', x: -4.4, y: 0, z: 19.6 },
-    { type: 'medkit', x: -6.0, y: 0, z: 18.8 },
 
     // SECRET #4 STASH — Cinema Mezzanine Projection Booth
     { type: 'atomic', x: 7.0, y: 3.0, z: -31.8 },
-    { type: 'pipebomb_ammo', x: 5.7, y: 3.0, z: -31.0 },
-    { type: 'freezer_ammo', x: 8.3, y: 3.0, z: -31.0 },
+    { type: 'shells', x: 5.7, y: 3.0, z: -31.0 },
 
     // SECRET #5 STASH — NE Alley Hidden EDF Armory Cache
     { type: 'weapon_shrinker', x: 23.5, y: 0, z: -21.0 },
     { type: 'shrinker_ammo', x: 24.8, y: 0, z: -20.0 },
-    { type: 'devastator_ammo', x: 24.0, y: 0, z: -19.6 },
-    { type: 'rockets', x: 22.4, y: 0, z: -18.4 },
     { type: 'weapon_tripbomb', x: -22.5, y: 3.2, z: 2.0 },
     { type: 'tripbomb_ammo', x: -21.0, y: 3.2, z: 2.0 },
-    { type: 'armor', x: 25.4, y: 0, z: -18.4 },
-    { type: 'pipebomb_ammo', x: 24.0, y: 0, z: -17.6 },
+    { type: 'chaingun_ammo', x: 24.0, y: 0, z: -17.6 },
 
     // Sprint 3B Inventory Items in Level 1
     { type: 'item_jetpack', x: -17.5, y: 3.2, z: 2.5 },
@@ -1615,7 +1585,7 @@ export function buildHollywoodLevel(textures: ProceduralTextureSet): LevelData {
     { type: 'item_medkit', x: 15.8, y: 1.4, z: 9.8 },
     // Sprint 4B Scuba Gear + Underwater Secret #6 Cistern Loot
     { type: 'item_scuba', x: -18.5, y: 3.2, z: 9.8 },
-    { type: 'atomic', x: -20.4, y: 0.5, z: 21.5 },
+    { type: 'medkit', x: -20.4, y: 0.5, z: 21.5 },
     { type: 'armor', x: -21.4, y: 0.5, z: 20.6 },
     { type: 'devastator_ammo', x: -19.4, y: 0.5, z: 20.6 },
     { type: 'freezer_ammo', x: -20.4, y: 0.5, z: 17.8 },

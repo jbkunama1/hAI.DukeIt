@@ -736,6 +736,37 @@ export function createPickupModel(type: PickupType): THREE.Group {
     return group;
   }
 
+  if (type === 'red_key') {
+    const cardMat = new THREE.MeshStandardMaterial({
+      color: 0xef4444,
+      emissive: 0xb91c1c,
+      emissiveIntensity: 1.8,
+      roughness: 0.18,
+      metalness: 0.72,
+    });
+    const chipMat = new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.2, metalness: 0.9 });
+    const card = new THREE.Mesh(createBeveledBoxGeo(0.56, 0.36, 0.06, 0.05, 0.015), cardMat);
+    const chip = new THREE.Mesh(createBeveledBoxGeo(0.14, 0.12, 0.08, 0.02, 0.01), chipMat);
+    chip.position.set(-0.14, 0.02, 0);
+    const ring = new THREE.Mesh(
+      new THREE.TorusGeometry(0.48, 0.032, 10, 26),
+      new THREE.MeshBasicMaterial({ color: 0xf87171 }),
+    );
+    const beacon = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.06, 0.28, 3.2, 12, 1, true),
+      new THREE.MeshBasicMaterial({
+        color: 0xef4444,
+        transparent: true,
+        opacity: 0.22,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    beacon.position.y = 1.4;
+    group.add(card, chip, ring, beacon);
+    return group;
+  }
+
   if (type === 'atomic') {
     const core = new THREE.Mesh(
       new THREE.SphereGeometry(0.24, 16, 16),

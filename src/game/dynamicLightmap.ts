@@ -177,6 +177,7 @@ export class DynamicNeonLightMapSystem {
   private cinemaLightScale = 1;
   private streetAmbientScale = 1;
   private brickAmbientScale = 1;
+  private quality: 'off' | 'low' | 'high' = 'high';
 
   // Scratch color for zero-GC updates
   private readonly tmpColor = new THREE.Color();
@@ -415,7 +416,22 @@ export class DynamicNeonLightMapSystem {
    * & city-wall light map textures (~22 Hz throttled for silky performance).
    * Optionally invokes `onSpark(pos, hex)` whenever a broken sign arcs back on.
    */
+  public setQuality(q: 'off' | 'low' | 'high'): void {
+    if (this.quality === q) return;
+    this.quality = q;
+    if (q === 'off') {
+      for (let i = 0; i < this.channels.length; i++) {
+        this.channels[i].intensity = this.channels[i].enabled ? 0.92 : 0;
+      }
+      this.syncChannelVisuals();
+      this.redrawLightMaps();
+    } else {
+      this.updateAccum = 1;
+    }
+  }
+
   public update(dt: number, onSpark?: (pos: THREE.Vector3, colorHex: number) => void): void {
+    if (this.quality === 'off') return;
     this.clock += dt;
 
     for (const ch of this.channels) {
@@ -482,9 +498,10 @@ export class DynamicNeonLightMapSystem {
 
     this.syncChannelVisuals();
 
-    // Repaint dynamic CanvasTexture light maps at ~22 Hz (silky + ultra-low GPU upload cost)
+    // Repaint dynamic CanvasTexture light maps (22 Hz high, ~6 Hz low)
+    const interval = this.quality === 'low' ? 0.16 : 0.045;
     this.updateAccum += dt;
-    if (this.updateAccum >= 0.045) {
+    if (this.updateAccum >= interval) {
       this.updateAccum = 0;
       this.redrawLightMaps();
     }

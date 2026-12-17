@@ -70,7 +70,9 @@ export interface SaveGamePayload {
     ammo: Record<WeaponId, number>;
     inventoryItems: InventoryItemSnapshot[];
     hasBlueKey: boolean;
+    hasRedKey: boolean;
     doorUnlocked: boolean;
+    redDoorUnlocked: boolean;
     score: number;
     kills: number;
     shotsFired: number;
@@ -86,6 +88,7 @@ export interface SaveGamePayload {
     platforms: SavedPlatformState[];
     discoveredSecrets: string[];
     doorOpenAmount: number;
+    unlockedKeyDoorIds?: string[];
   };
 }
 
@@ -99,6 +102,7 @@ export function serializeGame(
   platforms: MovingPlatformEntity[],
   discoveredSecretNames: string[],
   doorOpenAmount: number,
+  unlockedKeyDoorIds?: string[],
 ): SaveGamePayload {
   const savedEnemies: SavedEnemyState[] = enemies.map((e) => ({
     id: e.id,
@@ -153,6 +157,7 @@ export function serializeGame(
       platforms: savedPlatforms,
       discoveredSecrets: discoveredSecretNames,
       doorOpenAmount,
+      unlockedKeyDoorIds,
     },
   };
 }
@@ -244,3 +249,68 @@ export function setUnlockedMaxSector(sectorIndex: number): void {
     }
   } catch {}
 }
+
+export const BEST_TIMES_KEY = 'nuke_em_3d_best_times_v1';
+
+export interface BestTimeEntry {
+  bestTimeSeconds: number;
+  score: number;
+  achievedAt: number;
+}
+
+function readBestTimesMap(): Record<string, BestTimeEntry> {
+  try {
+    const raw = localStorage.getItem(BEST_TIMES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, BestTimeEntry>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function getBestTime(sectorIndex: number, difficulty: Difficulty): BestTimeEntry | null {
+  const map = readBestTimesMap();
+  const entry = map[`${sectorIndex}:${difficulty}`];
+  if (!entry || typeof entry.bestTimeSeconds !== 'number') return null;
+  return entry;
+}
+
+export function recordBestTime(
+  sectorIndex: number,
+  difficulty: Difficulty,
+  elapsedSeconds: number,
+  score: number,
+): { isNewBest: boolean; previousBest: number | null; bestTime: number } {
+  const map = readBestTimesMap();
+  const key = `${sectorIndex}:${difficulty}`;
+  const existing = map[key];
+  const prevBest = existing && typeof existing.bestTimeSeconds === 'number' ? existing.bestTimeSeconds : null;
+
+  if (prevBest === null || elapsedSeconds < prevBest) {
+    map[key] = {
+      bestTimeSeconds: elapsedSeconds,
+      score: Math.max(score, existing?.score ?? 0),
+      achievedAt: Date.now(),
+    };
+    try {
+      localStorage.setItem(BEST_TIMES_KEY, JSON.stringify(map));
+    } catch {}
+    return { isNewBest: true, previousBest: prevBest, bestTime: elapsedSeconds };
+  }
+
+  return { isNewBest: false, previousBest: prevBest, bestTime: prevBest };
+}
+
+export function getMostRecentSaveSlot(): { slotId: number | 'quick' | 'auto'; timestamp: number; sectorIndex: number } | null {
+  const targets: Array<number | 'quick' | 'auto'> = ['quick', 'auto', 1, 2, 3, 4, 5];
+  let best: { slotId: number | 'quick' | 'auto'; timestamp: number; sectorIndex: number } | null = null;
+  for (const s of targets) {
+    const data = loadGameFromSlot(s);
+    if (data && (!best || data.timestamp > best.timestamp)) {
+      best = { slotId: s, timestamp: data.timestamp, sectorIndex: data.sectorIndex };
+    }
+  }
+  return best;
+}
+

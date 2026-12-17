@@ -189,18 +189,82 @@ export const AutomapOverlay: React.FC<AutomapOverlayProps> = ({
     }
     ctx.restore();
 
-    // Security Door (cyan/blue when locked, bright lime-green open bars when unlocked)
+    // Keyed Internal Doors (Blue / Red Security Doors)
+    if (automap.keyDoors && automap.keyDoors.length > 0) {
+      for (const kd of automap.keyDoors) {
+        const dx = toX(kd.minX);
+        const dy = toY(kd.minZ);
+        const dw = Math.max(3, (kd.maxX - kd.minX) * scale);
+        const dh = Math.max(3, (kd.maxZ - kd.minZ) * scale);
+        const isRed = kd.color === 'red';
+        const lockedColor = isRed ? '#ef4444' : '#38bdf8';
+        const lockedFill = isRed ? 'rgba(239, 68, 68, 0.42)' : 'rgba(56, 189, 248, 0.42)';
+        ctx.save();
+        ctx.strokeStyle = kd.unlocked ? '#4ade80' : lockedColor;
+        ctx.fillStyle = kd.unlocked ? 'rgba(74, 222, 128, 0.22)' : lockedFill;
+        ctx.lineWidth = 2;
+        ctx.shadowColor = kd.unlocked ? '#4ade80' : lockedColor;
+        ctx.shadowBlur = 6;
+        if (kd.unlocked) ctx.setLineDash([3, 2]);
+        ctx.fillRect(dx, dy, dw, dh);
+        ctx.strokeRect(dx, dy, dw, dh);
+        ctx.setLineDash([]);
+        ctx.fillStyle = kd.unlocked ? '#bbf7d0' : isRed ? '#fecaca' : '#bae6fd';
+        ctx.font = 'bold 8px monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'bottom';
+        ctx.fillText(
+          kd.unlocked ? 'OPEN' : isRed ? 'RED DOOR' : 'BLUE DOOR',
+          dx + dw * 0.5,
+          dy - 3,
+        );
+        ctx.restore();
+      }
+    }
+
+    // Keycard Pickups (Blue / Red Keycards)
+    if (automap.keyMarkers && automap.keyMarkers.length > 0) {
+      ctx.save();
+      for (const km of automap.keyMarkers) {
+        if (km.collected) continue;
+        const kx = toX(km.x);
+        const ky = toY(km.z);
+        const isRed = km.color === 'red';
+        const color = isRed ? '#f87171' : '#60a5fa';
+        ctx.fillStyle = isRed ? 'rgba(239, 68, 68, 0.35)' : 'rgba(59, 130, 246, 0.35)';
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.6;
+        ctx.shadowColor = color;
+        ctx.shadowBlur = 7;
+        ctx.fillRect(kx - 5, ky - 3.5, 10, 7);
+        ctx.strokeRect(kx - 5, ky - 3.5, 10, 7);
+        ctx.fillStyle = isRed ? '#fecaca' : '#dbeafe';
+        ctx.font = 'bold 8px monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'top';
+        ctx.fillText(isRed ? 'RED KEY' : 'BLUE KEY', kx, ky + 6);
+      }
+      ctx.restore();
+    }
+
+    // Security Door (blue or red when locked, bright lime-green open bars when unlocked)
     {
       const d = automap.door;
       const dx = toX(d.minX);
       const dy = toY(d.minZ);
       const dw = Math.max(3, (d.maxX - d.minX) * scale);
       const dh = Math.max(3, (d.maxZ - d.minZ) * scale);
+      const isRed = d.keyColor === 'red';
+      const lockedColor = isRed ? '#ef4444' : '#38bdf8';
       ctx.save();
-      ctx.strokeStyle = d.unlocked ? '#4ade80' : '#38bdf8';
-      ctx.fillStyle = d.unlocked ? 'rgba(74, 222, 128, 0.24)' : 'rgba(56, 189, 248, 0.42)';
+      ctx.strokeStyle = d.unlocked ? '#4ade80' : lockedColor;
+      ctx.fillStyle = d.unlocked
+        ? 'rgba(74, 222, 128, 0.24)'
+        : isRed
+          ? 'rgba(239, 68, 68, 0.42)'
+          : 'rgba(56, 189, 248, 0.42)';
       ctx.lineWidth = 2;
-      ctx.shadowColor = d.unlocked ? '#4ade80' : '#38bdf8';
+      ctx.shadowColor = d.unlocked ? '#4ade80' : lockedColor;
       ctx.shadowBlur = 6;
       if (d.unlocked) {
         ctx.setLineDash([3, 2]);
@@ -208,11 +272,15 @@ export const AutomapOverlay: React.FC<AutomapOverlayProps> = ({
       ctx.fillRect(dx, dy, dw, dh);
       ctx.strokeRect(dx, dy, dw, dh);
       ctx.setLineDash([]);
-      ctx.fillStyle = d.unlocked ? '#bbf7d0' : '#bae6fd';
+      ctx.fillStyle = d.unlocked ? '#bbf7d0' : isRed ? '#fecaca' : '#bae6fd';
       ctx.font = 'bold 9px monospace';
       ctx.textAlign = 'right';
       ctx.textBaseline = 'middle';
-      ctx.fillText(d.unlocked ? 'DOOR OPEN' : 'LOCKED DOOR', dx - 5, dy + dh * 0.5);
+      ctx.fillText(
+        d.unlocked ? 'DOOR OPEN' : isRed ? 'RED EXIT DOOR' : 'LOCKED DOOR',
+        dx - 5,
+        dy + dh * 0.5,
+      );
       ctx.restore();
     }
 
@@ -426,6 +494,13 @@ export const AutomapOverlay: React.FC<AutomapOverlayProps> = ({
             <span className="flex items-center gap-1">
               <span className="inline-block w-2.5 h-2.5 bg-[#38bdf8]/60 border border-[#38bdf8]" /> DOOR
             </span>
+            {((automap.keyDoors && automap.keyDoors.some((kd) => kd.color === 'red')) ||
+              automap.door.keyColor === 'red' ||
+              automap.hasRedKey) && (
+              <span className="flex items-center gap-1 text-[#fca5a5]">
+                <span className="inline-block w-2.5 h-2.5 bg-[#ef4444]/60 border border-[#ef4444]" /> RED DOOR
+              </span>
+            )}
             <span className="flex items-center gap-1">
               <span className="inline-block w-2.5 h-2.5 bg-[#4ade80]/30 border border-dashed border-[#86efac]" /> SECRET
             </span>
@@ -448,7 +523,15 @@ export const AutomapOverlay: React.FC<AutomapOverlayProps> = ({
               </span>
             )}
           </div>
-          <span className="text-[#fde047]">◆ EXIT</span>
+          <div className="flex items-center gap-2.5">
+            {automap.hasBlueKey && (
+              <span className="text-[#60a5fa] font-bold">■ BLUE KEY</span>
+            )}
+            {automap.hasRedKey && (
+              <span className="text-[#f87171] font-bold">■ RED KEY</span>
+            )}
+            <span className="text-[#fde047]">◆ EXIT</span>
+          </div>
         </div>
       </div>
     </div>

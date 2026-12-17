@@ -38,8 +38,12 @@ export function createLightSwitchProp(params: {
   targetLight: THREE.PointLight;
   baseIntensity: number;
   indicatorMesh: THREE.Mesh;
+  initialOn?: boolean;
+  onToggle?: (enabled: boolean, ctx: InteractablesContext) => void;
+  onResetState?: (enabled: boolean, level: LevelData) => void;
   onToggleLightMap?: (enabled: boolean, lightMaps: DynamicNeonLightMapSystem) => void;
 }): InteractivePropEntity {
+  const startOn = params.initialOn ?? true;
   return {
     id: params.id,
     kind: 'light',
@@ -48,7 +52,7 @@ export function createLightSwitchProp(params: {
     cooldownTimer: 0,
     usesLeft: 999,
     maxUses: 999,
-    toggleState: true,
+    toggleState: startOn,
     prompt: params.prompt,
     getPrompt: (prop) => `${params.prompt} (${prop.toggleState ? 'ON' : 'OFF'})`,
     targetLight: params.targetLight,
@@ -57,12 +61,13 @@ export function createLightSwitchProp(params: {
     onUse: (prop, ctx) => {
       prop.toggleState = !prop.toggleState;
       if (prop.targetLight) {
-        prop.targetLight.intensity = prop.toggleState ? (prop.baseIntensity ?? 15) : 0.4;
+        prop.targetLight.intensity = prop.toggleState ? (prop.baseIntensity ?? 15) : (startOn ? 0.4 : 0);
       }
       if (params.onToggleLightMap) {
         params.onToggleLightMap(prop.toggleState, ctx.level.neonLightMaps);
         ctx.level.neonLightMaps.forceRedraw();
       }
+      params.onToggle?.(prop.toggleState, ctx);
       if (prop.indicatorMesh) {
         (prop.indicatorMesh.material as THREE.MeshBasicMaterial).color.setHex(
           prop.toggleState ? 0x4ade80 : 0xef4444,
@@ -72,16 +77,19 @@ export function createLightSwitchProp(params: {
       ctx.quips.triggerProp('light', { force: true });
     },
     onReset: (prop, level) => {
-      prop.toggleState = true;
+      prop.toggleState = startOn;
       if (prop.targetLight) {
-        prop.targetLight.intensity = prop.baseIntensity ?? 15;
+        prop.targetLight.intensity = startOn ? (prop.baseIntensity ?? 15) : 0;
       }
       if (params.onToggleLightMap) {
-        params.onToggleLightMap(true, level.neonLightMaps);
+        params.onToggleLightMap(startOn, level.neonLightMaps);
         level.neonLightMaps.forceRedraw();
       }
+      params.onResetState?.(startOn, level);
       if (prop.indicatorMesh) {
-        (prop.indicatorMesh.material as THREE.MeshBasicMaterial).color.setHex(0x4ade80);
+        (prop.indicatorMesh.material as THREE.MeshBasicMaterial).color.setHex(
+          startOn ? 0x4ade80 : 0xef4444,
+        );
       }
     },
   };
@@ -254,7 +262,14 @@ export function createWaterSourceProp(params: {
   };
 }
 
-export type DestructiblePropKind = 'glass' | 'hydrant' | 'crate' | 'lamp';
+export type DestructiblePropKind =
+  | 'glass'
+  | 'hydrant'
+  | 'crate'
+  | 'lamp'
+  | 'target'
+  | 'scoreboard'
+  | 'flood_pylon';
 
 export interface DestructiblePropEntity {
   id: string;
@@ -278,6 +293,8 @@ export interface DestructiblePropEntity {
   lightMapChannelId?: string;
   emissiveMat?: THREE.MeshBasicMaterial;
   baseEmissiveColorHex?: number;
+  onDestroy?: (prop: DestructiblePropEntity, ctx: InteractablesContext) => void;
+  onReset?: (prop: DestructiblePropEntity) => void;
 }
 
 export function createDestructibleProp(params: {
@@ -293,6 +310,8 @@ export function createDestructibleProp(params: {
   lightMapChannelId?: string;
   emissiveMat?: THREE.MeshBasicMaterial;
   baseEmissiveColorHex?: number;
+  onDestroy?: (prop: DestructiblePropEntity, ctx: InteractablesContext) => void;
+  onReset?: (prop: DestructiblePropEntity) => void;
 }): DestructiblePropEntity {
   const b = params.bounds;
   return {
@@ -317,6 +336,8 @@ export function createDestructibleProp(params: {
     lightMapChannelId: params.lightMapChannelId,
     emissiveMat: params.emissiveMat,
     baseEmissiveColorHex: params.baseEmissiveColorHex,
+    onDestroy: params.onDestroy,
+    onReset: params.onReset,
   };
 }
 
@@ -345,6 +366,7 @@ export function resetDestructibleProps(level: LevelData): void {
     if (d.lightMapChannelId) {
       level.neonLightMaps.setChannelEnabled(d.lightMapChannelId, true);
     }
+    d.onReset?.(d);
   }
 }
 
@@ -387,7 +409,9 @@ export interface InteractablesContext {
   armor: number;
   maxArmor: number;
   hasBlueKey: boolean;
+  hasRedKey: boolean;
   doorUnlocked: boolean;
+  redDoorUnlocked: boolean;
   doorOpenAmount: number;
   activeWeapon: WeaponId;
   activePipeBombsCount: number;
@@ -398,7 +422,9 @@ export interface InteractablesContext {
   setHealth: (v: number) => void;
   setArmor: (v: number) => void;
   setHasBlueKey: (v: boolean) => void;
+  setHasRedKey: (v: boolean) => void;
   setDoorUnlocked: (v: boolean) => void;
+  setRedDoorUnlocked: (v: boolean) => void;
   setDoorOpenAmount: (v: number) => void;
   addScore: (delta: number) => void;
   incrementSecretsFound: () => void;
@@ -425,6 +451,8 @@ export interface InteractablesContext {
     type: 'item_medkit' | 'item_holo' | 'item_nightvision' | 'item_jetpack' | 'item_scuba',
   ) => string | null;
   isExitLockedByBoss?: () => boolean;
+  bossDisplayName?: string;
+  damageBossInArena?: (amount: number, x: number, y: number, z: number, reason: string) => void;
 }
 
 export function resolvePropPrompt(
@@ -512,7 +540,34 @@ function applyDestructibleBreak(
       ctx.level.neonLightMaps.setChannelEnabled(prop.lightMapChannelId, false);
       ctx.level.neonLightMaps.forceRedraw();
     }
+  } else if (prop.kind === 'target') {
+    ctx.audio.playWoodBreak(true);
+    ctx.spawnParticles(prop.centerX, prop.centerY, prop.centerZ, 0xfbbf24, 12, 6.5);
+    ctx.spawnParticles(prop.centerX, prop.centerY, prop.centerZ, 0x4ade80, 8, 5.2);
+    ctx.addScore(100);
+    ctx.emitHud();
+  } else if (prop.kind === 'scoreboard') {
+    ctx.audio.playExplosion(0.8);
+    ctx.spawnParticles(prop.centerX, prop.centerY, prop.centerZ, 0xef4444, 18, 8.5);
+    ctx.spawnParticles(prop.centerX, prop.centerY, prop.centerZ, 0xfef08a, 14, 7.2);
+    ctx.cameraShake.addImpact(0.65);
+    ctx.addScore(250);
+    ctx.emitHud();
+  } else if (prop.kind === 'flood_pylon') {
+    ctx.audio.playExplosion(0.75);
+    ctx.spawnParticles(prop.centerX, prop.centerY + 1.0, prop.centerZ, 0x38bdf8, 20, 9.5);
+    ctx.spawnParticles(prop.centerX, prop.centerY + 1.0, prop.centerZ, 0xfde047, 16, 8.0);
+    ctx.cameraShake.addImpact(0.55);
+    if (prop.emissiveMat) {
+      prop.emissiveMat.color.setHex(0x1f2937);
+    }
+    if (prop.pointLight) {
+      prop.pointLight.intensity = 0;
+    }
+    ctx.emitHud();
   }
+
+  prop.onDestroy?.(prop, ctx);
 }
 
 export function damageDestructibleProp(
@@ -545,7 +600,7 @@ export function discoverSecret(ctx: InteractablesContext, sec: SecretPanelEntity
   ctx.incrementSecretsFound();
   ctx.addScore(250);
   ctx.setPickupFlash(0.55);
-  ctx.setSecretBanner(`A SECRET PLACE! · ${sec.name}`);
+  ctx.setSecretBanner(sec.name);
   ctx.audio.playSecretFound();
   ctx.quips.trigger('secret', { force: true });
   ctx.emitHud();
@@ -628,6 +683,7 @@ export function tryInteract(ctx: InteractablesContext): void {
     }
   }
 
+  const bossName = ctx.bossDisplayName ?? 'BIO-REACTOR OVERLORD';
   const distDoor = Math.hypot(
     ctx.playerX - ctx.level.doorPos.x,
     ctx.playerZ - ctx.level.doorPos.z,
@@ -635,16 +691,47 @@ export function tryInteract(ctx: InteractablesContext): void {
   if (distDoor < 4.0 && !ctx.doorUnlocked) {
     if (ctx.isExitLockedByBoss?.()) {
       ctx.audio.playEmptyClick();
-      ctx.showToast('DEFEAT BIO-REACTOR OVERLORD FIRST!');
+      ctx.showToast(`DEFEAT ${bossName} FIRST!`);
       return;
     }
-    if (ctx.hasBlueKey) {
+    const needRed = ctx.level.exitDoorKeyColor === 'red';
+    const hasReqKey = needRed ? ctx.hasRedKey : ctx.hasBlueKey;
+    if (hasReqKey) {
       unlockSecurityDoor(ctx);
     } else {
       ctx.audio.playEmptyClick();
       ctx.showToast(ctx.level.doorLockToast);
     }
     return;
+  }
+
+  if (ctx.level.keyDoors) {
+    for (let i = 0; i < ctx.level.keyDoors.length; i++) {
+      const kd = ctx.level.keyDoors[i];
+      if (kd.unlocked) continue;
+      const distKd = Math.hypot(ctx.playerX - kd.interactPos.x, ctx.playerZ - kd.interactPos.z);
+      if (distKd < 4.0 && Math.abs(ctx.playerY + 1.1 - kd.interactPos.y) < 3.0) {
+        const hasKey = kd.keyColor === 'red' ? ctx.hasRedKey : ctx.hasBlueKey;
+        if (hasKey) {
+          kd.unlocked = true;
+          kd.collider.minY = 99;
+          kd.collider.maxY = 99;
+          const kMat = kd.mesh.material as THREE.MeshStandardMaterial;
+          kMat.emissive.setHex(0x10b981);
+          kMat.needsUpdate = true;
+          if (kd.light) kd.light.color.setHex(0x10b981);
+          if (kd.keyColor === 'red') ctx.setRedDoorUnlocked(true);
+          ctx.audio.playPickup(true);
+          ctx.audio.playDoorSlide();
+          ctx.showToast(kd.unlockedToast);
+          ctx.emitHud();
+        } else {
+          ctx.audio.playEmptyClick();
+          ctx.showToast(kd.lockedToast);
+        }
+        return;
+      }
+    }
   }
 
   const distNuke = Math.hypot(
@@ -654,7 +741,7 @@ export function tryInteract(ctx: InteractablesContext): void {
   if (distNuke < 3.4 && ctx.doorUnlocked) {
     if (ctx.isExitLockedByBoss?.()) {
       ctx.audio.playEmptyClick();
-      ctx.showToast('DEFEAT BIO-REACTOR OVERLORD FIRST!');
+      ctx.showToast(`DEFEAT ${bossName} FIRST!`);
       return;
     }
     ctx.triggerSectorComplete();
@@ -700,6 +787,16 @@ export function updateDoorAndSecrets(ctx: InteractablesContext, dt: number): voi
     ctx.level.doorMesh.position.y = ctx.level.doorPos.baseY + next * 3.7;
   }
 
+  if (ctx.level.keyDoors) {
+    for (let i = 0; i < ctx.level.keyDoors.length; i++) {
+      const kd = ctx.level.keyDoors[i];
+      if (kd.unlocked && kd.openAmount < 1) {
+        kd.openAmount = Math.min(1, kd.openAmount + dt * 1.4);
+        kd.mesh.position.y = kd.baseY + kd.openAmount * kd.slideHeight;
+      }
+    }
+  }
+
   for (const sec of ctx.level.secrets) {
     if (sec.opened && sec.mode === 'push' && sec.openProgress < 1) {
       sec.openProgress = Math.min(1, sec.openProgress + dt * 1.45);
@@ -722,6 +819,7 @@ export function updateDoorAndSecrets(ctx: InteractablesContext, dt: number): voi
 }
 
 export function updateInteractPrompt(ctx: InteractablesContext): void {
+  const bossName = ctx.bossDisplayName ?? 'BIO-REACTOR OVERLORD';
   const distDoor = Math.hypot(
     ctx.playerX - ctx.level.doorPos.x,
     ctx.playerZ - ctx.level.doorPos.z,
@@ -732,23 +830,41 @@ export function updateInteractPrompt(ctx: InteractablesContext): void {
   );
 
   let prompt: string | null = null;
+  const needRedExit = ctx.level.exitDoorKeyColor === 'red';
+  const hasExitKey = needRedExit ? ctx.hasRedKey : ctx.hasBlueKey;
   if (distDoor < 3.8 && !ctx.doorUnlocked) {
     prompt = ctx.isExitLockedByBoss?.()
-      ? 'Locked — Defeat Bio-Reactor Overlord First!'
-      : ctx.hasBlueKey
+      ? `Locked — Defeat ${bossName} First!`
+      : hasExitKey
         ? '[E] Unlock Exit Security Door'
         : ctx.level.doorPromptLocked;
   } else if (distNuke < 3.2 && ctx.doorUnlocked) {
     prompt = ctx.isExitLockedByBoss?.()
-      ? 'NUKE Switch Sealed — Defeat Bio-Reactor Overlord!'
+      ? `NUKE Switch Sealed — Defeat ${bossName}!`
       : '[E] Smash NUKE Switch to Clear Sector';
   } else {
-    for (const sec of ctx.level.secrets) {
-      if (sec.opened) continue;
-      const d = Math.hypot(ctx.playerX - sec.interactPos.x, ctx.playerZ - sec.interactPos.z);
-      if (d < 3.6 && Math.abs(ctx.playerY + 1.1 - sec.interactPos.y) < 2.6) {
-        prompt = sec.cluePrompt;
-        break;
+    if (ctx.level.keyDoors) {
+      for (let i = 0; i < ctx.level.keyDoors.length; i++) {
+        const kd = ctx.level.keyDoors[i];
+        if (kd.unlocked) continue;
+        const d = Math.hypot(ctx.playerX - kd.interactPos.x, ctx.playerZ - kd.interactPos.z);
+        if (d < 3.8 && Math.abs(ctx.playerY + 1.1 - kd.interactPos.y) < 3.0) {
+          const hasKey = kd.keyColor === 'red' ? ctx.hasRedKey : ctx.hasBlueKey;
+          prompt = hasKey
+            ? `[E] Unlock ${kd.label}`
+            : `Locked (${kd.keyColor.toUpperCase()} KEYCARD REQUIRED) — ${kd.label}`;
+          break;
+        }
+      }
+    }
+    if (!prompt) {
+      for (const sec of ctx.level.secrets) {
+        if (sec.opened) continue;
+        const d = Math.hypot(ctx.playerX - sec.interactPos.x, ctx.playerZ - sec.interactPos.z);
+        if (d < 3.6 && Math.abs(ctx.playerY + 1.1 - sec.interactPos.y) < 2.6) {
+          prompt = sec.cluePrompt;
+          break;
+        }
       }
     }
     if (!prompt) {
@@ -806,7 +922,13 @@ export function updatePickups(ctx: InteractablesContext): void {
         ctx.setHasBlueKey(true);
         ctx.addScore(300);
         taken = true;
-        msg = 'BLUE KEYCARD ACQUIRED! Head to the East Alley Exit!';
+        msg = 'BLUE KEYCARD ACQUIRED!';
+        ctx.audio.playPickup(true);
+      } else if (p.type === 'red_key') {
+        ctx.setHasRedKey(true);
+        ctx.addScore(300);
+        taken = true;
+        msg = 'RED KEYCARD ACQUIRED! Rooftop Boss Arena Gate Unlocked!';
         ctx.audio.playPickup(true);
       } else if (p.type === 'weapon_pipebomb') {
         const isNew = !ctx.ownedWeapons.pipebomb;

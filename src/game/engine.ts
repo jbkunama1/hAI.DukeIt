@@ -4,11 +4,14 @@ import {
   AABBCollider,
   AutomapElevatorMarker,
   AutomapEnemyMarker,
+  AutomapKeyDoorMarker,
+  AutomapKeyMarker,
   AutomapRect,
   AutomapSnapshot,
   AutomapTrainMarker,
   AutomapWaterMarker,
   BossHudSnapshot,
+  CampaignStatsSnapshot,
   CustomAudioSlot,
   DIFFICULTIES,
   Difficulty,
@@ -30,14 +33,24 @@ import {
   createViewmodelRig,
   ViewmodelRig,
 } from './models';
-import { buildHollywoodLevel, LevelData, SecretPanelEntity, SECTORS } from './level';
-import { buildMetroBioLevel } from './level2';
+import type { LevelData, SecretPanelEntity } from './level';
+import { SECTORS } from './sectors';
+import { DynamicNeonLightMapSystem } from './dynamicLightmap';
 import { WeaponOverlayState } from '../components/RetroWeaponOverlay';
 import { PlayerDamageVisualEvent } from '../components/BloodSplatterOverlay';
 import { CameraShakeSystem } from './cameraShake';
 import { HazardZoneManager } from './hazardZones';
 import { WaterZoneManager } from './waterZones';
 import { clampPitch, GameInputController } from './input';
+import {
+  cloneSettings,
+  CrosshairStyle,
+  DEFAULT_BINDINGS,
+  DEFAULT_SETTINGS,
+  GameSettings,
+  loadSettings,
+  saveSettings,
+} from './settings';
 import {
   alertNearbyEnemies,
   EnemyAIContext,
@@ -91,6 +104,8 @@ import {
   getUnlockedMaxSector,
   setUnlockedMaxSector,
   serializeGame,
+  recordBestTime,
+  getMostRecentSaveSlot,
 } from './save';
 
 export { KILL_QUIPS, FREEZE_QUIPS, SECRET_QUIPS };
@@ -165,11 +180,60 @@ function detectSoftwareWebGL(): boolean {
   }
 }
 
+function createPlaceholderLevel(): LevelData {
+  const levelGroup = new THREE.Group();
+  const neonLightMaps = new DynamicNeonLightMapSystem();
+  const dummyGeo = new THREE.BoxGeometry(0.1, 0.1, 0.1);
+  const dummyMat = new THREE.MeshStandardMaterial();
+  const doorMesh = new THREE.Mesh(dummyGeo, dummyMat);
+  const nukeButtonMesh = new THREE.Mesh(dummyGeo, dummyMat);
+  const doorLight = new THREE.PointLight(0x3b82f6, 0, 1);
+  const marqueeLight = new THREE.PointLight(0xffaa33, 0, 1);
+  return {
+    levelGroup,
+    colliders: [],
+    floorZones: [],
+    doorMesh,
+    doorCollider: { minX: 0, maxX: 0, minY: 0, maxY: 0, minZ: 0, maxZ: 0 },
+    doorLight,
+    doorPos: { x: 0, z: 0, baseY: 0 },
+    bounds: { minX: -28, maxX: 28, minZ: -36, maxZ: 22 },
+    nukeSwitchPos: new THREE.Vector3(0, 0, -30),
+    nukeButtonMesh,
+    rotatingFans: [],
+    marqueeLight,
+    policeLights: [],
+    neonLightMaps,
+    secrets: [],
+    interactiveProps: [],
+    destructibles: [],
+    platforms: [],
+    waterZones: [],
+    barrelSpawns: [],
+    hazardSpawns: [],
+    pickupSpawns: [],
+    playerSpawn: { x: -19.5, y: 3.2, z: 5.5, yaw: -Math.PI * 0.45 },
+    objectiveNeedKey: 'LOCATE BLUE ACCESS CARD',
+    objectiveNeedDoor: 'UNLOCK EXIT DOOR',
+    objectiveNeedNuke: 'HIT NUKE EXIT SWITCH',
+    doorLockToast: 'Requires Blue Keycard!',
+    doorPromptLocked: 'BLUE KEYCARD REQUIRED',
+    titleCamOrbit: { centerX: 0, centerZ: -5, radiusX: 20, radiusZ: 18, baseY: 11 },
+    titleCamTarget: { x: 0, y: 2, z: -5 },
+    dispose: () => {
+      dummyGeo.dispose();
+      dummyMat.dispose();
+      neonLightMaps.dispose();
+    },
+  };
+}
+
 export class NukeGameEngine {
   private container: HTMLElement;
   private onHudUpdate: (hud: HudSnapshot) => void;
   private onWeaponOverlay: ((state: WeaponOverlayState) => void) | null = null;
   private onPlayerDamage: ((event: PlayerDamageVisualEvent) => void) | null = null;
+  private onWebglContextChange: ((lost: boolean) => void) | null = null;
   private chaingunSpinAngle = 0;
   private isSoftwareGl: boolean;
   private renderer: THREE.WebGLRenderer;
@@ -179,7 +243,9 @@ export class NukeGameEngine {
   private audio: RetroAudioEngine;
   private quips: HeroQuipSystem;
   private level: LevelData;
-  private loadedLevelMapIndex = 0;
+  private loadedLevelMapIndex = -1;
+  private sectorLoadToken = 0;
+  private loadingSector = false;
   private viewmodel: ViewmodelRig;
   private dynamicGroup: THREE.Group;
   private hazardGroup: THREE.Group;
@@ -236,19 +302,52 @@ export class NukeGameEngine {
   private underwaterBubbleTimer = 0;
   private perfFrameMsAvg = 0;
   private perfSampleCount = 0;
+  private fpsSmoothed = 60;
   private crouchToggled = false;
   private crouchBlend = 0;
   private currentPlayerHeight = PLAYER_STAND_HEIGHT;
   private currentEyeHeight = PLAYER_STAND_EYE;
   private automapOpen = false;
   private hasBlueKey = false;
+  private hasRedKey = false;
   private doorUnlocked = false;
+  private redDoorUnlocked = false;
   private doorOpenAmount = 0;
+  private bossPreTriggered = false;
+  private scoreboardHazardTimer = 0;
 
-  // Settings
-  private volume = 1.0;
+  // Settings & Sprint 5B state
+  private settings: GameSettings = loadSettings();
+  private volume = 0.92;
   private mouseSensitivity = 1.0;
-  private crosshairStyle: 'classic' | 'dot' | 'cross' = 'classic';
+  private crosshairStyle: CrosshairStyle = 'classic';
+  private phaseBeforeSubmenu: GamePhase = 'title';
+  private phaseBeforeCredits: GamePhase = 'title';
+  private pointerLockBlocked = false;
+  private debugEnabled = false;
+  private debugMenuOpen = false;
+  private godMode = false;
+  private damageTaken = 0;
+  private deathCause: string | null = null;
+  private deathQuip: string | null = null;
+  private completionQuip: string | null = null;
+  private completionQuipGrade: 'good' | 'bad' | null = null;
+  private isNewBestTime = false;
+  private bestTimeSeconds: number | null = null;
+  private previousBestTimeSeconds: number | null = null;
+  private sectorCompletionRecorded = false;
+  private campaignStats: CampaignStatsSnapshot = {
+    kills: 0,
+    enemiesTotal: 0,
+    secretsFound: 0,
+    secretsTotal: 0,
+    shotsFired: 0,
+    shotsHit: 0,
+    damageTaken: 0,
+    barrelsBlown: 0,
+    elapsedSeconds: 0,
+    score: 0,
+  };
 
   public saveGame(slotId: number | 'quick' | 'auto'): void {
     const playerState = {
@@ -267,7 +366,9 @@ export class NukeGameEngine {
       ammo: { ...this.ammo },
       inventoryItems: this.inventory.itemsSnapshot,
       hasBlueKey: this.hasBlueKey,
+      hasRedKey: this.hasRedKey,
       doorUnlocked: this.doorUnlocked,
+      redDoorUnlocked: this.redDoorUnlocked,
       score: this.score,
       kills: this.kills,
       shotsFired: this.shotsFired,
@@ -276,6 +377,10 @@ export class NukeGameEngine {
       secretsFound: this.secretsFound,
       elapsedSeconds: this.elapsedSeconds,
     };
+
+    const unlockedKeyDoorIds = this.level.keyDoors
+      ? this.level.keyDoors.filter((kd) => kd.unlocked).map((kd) => kd.id)
+      : undefined;
 
     const payload = serializeGame(
       this.sectorIdx,
@@ -287,6 +392,7 @@ export class NukeGameEngine {
       this.level.platforms,
       this.level.secrets.filter((s) => s.discovered).map((s) => s.name),
       this.doorOpenAmount,
+      unlockedKeyDoorIds,
     );
 
     const ok = saveGameToSlot(slotId, payload);
@@ -304,6 +410,10 @@ export class NukeGameEngine {
   }
 
   public loadGame(slotId: number | 'quick' | 'auto'): void {
+    void this.loadGameAsync(slotId);
+  }
+
+  private async loadGameAsync(slotId: number | 'quick' | 'auto'): Promise<void> {
     const data = loadGameFromSlot(slotId);
     if (!data) {
       this.showToast('Save file not found or corrupted.');
@@ -312,9 +422,13 @@ export class NukeGameEngine {
     }
 
     try {
-      this.sectorIdx = THREE.MathUtils.clamp(data.sectorIndex, 0, SECTORS.length - 1);
+      const targetIdx = THREE.MathUtils.clamp(data.sectorIndex, 0, SECTORS.length - 1);
+      const ok = await this.ensureLevelForSector(targetIdx);
+      if (!ok || this.disposed) return;
+
+      this.sectorIdx = targetIdx;
       this.difficulty = data.difficulty;
-      this.loadSector(this.sectorIdx);
+      this.loadSectorSync(this.sectorIdx);
 
       this.playerX = data.player.x;
       this.playerY = data.player.y;
@@ -329,8 +443,35 @@ export class NukeGameEngine {
       this.ownedWeapons = { ...data.player.ownedWeapons };
       this.ammo = { ...data.player.ammo };
       this.hasBlueKey = data.player.hasBlueKey;
+      this.hasRedKey = data.player.hasRedKey ?? false;
       this.doorUnlocked = data.player.doorUnlocked;
+      this.redDoorUnlocked = data.player.redDoorUnlocked ?? false;
       this.doorOpenAmount = data.world.doorOpenAmount;
+      if (this.doorUnlocked) {
+        this.level.doorCollider.minY = 99;
+        this.level.doorCollider.maxY = 99;
+        this.level.doorMesh.position.y = this.level.doorPos.baseY + this.doorOpenAmount * 3.7;
+        const dMat = this.level.doorMesh.material as THREE.MeshStandardMaterial;
+        dMat.map = this.textures.securityDoorOpen;
+        dMat.emissive.setHex(0x10b981);
+        dMat.needsUpdate = true;
+        this.level.doorLight.color.setHex(0x10b981);
+      }
+      if (this.level.keyDoors && data.world.unlockedKeyDoorIds) {
+        for (const kd of this.level.keyDoors) {
+          if (data.world.unlockedKeyDoorIds.includes(kd.id)) {
+            kd.unlocked = true;
+            kd.openAmount = 1;
+            kd.mesh.position.y = kd.baseY + kd.slideHeight;
+            kd.collider.minY = 99;
+            kd.collider.maxY = 99;
+            const kMat = kd.mesh.material as THREE.MeshStandardMaterial;
+            kMat.emissive.setHex(0x10b981);
+            kMat.needsUpdate = true;
+            if (kd.light) kd.light.color.setHex(0x10b981);
+          }
+        }
+      }
       this.score = data.player.score;
       this.kills = data.player.kills;
       this.shotsFired = data.player.shotsFired;
@@ -352,7 +493,7 @@ export class NukeGameEngine {
           target.vy = se.vy;
           target.vz = se.vz;
           target.hp = se.hp;
-          target.state = se.state as any;
+          target.state = se.state as EnemyEntity['state'];
           if (se.hp <= 0 || se.state === 'dead') {
             target.state = 'dead';
             target.rig.root.visible = false;
@@ -360,8 +501,41 @@ export class NukeGameEngine {
         }
       }
 
+      if (data.world.barrels && data.world.barrels.length > 0) {
+        for (const sb of data.world.barrels) {
+          const barrel = this.barrels.find((b) => b.id === sb.id);
+          if (barrel) {
+            barrel.alive = sb.alive;
+            barrel.hp = sb.hp;
+            if (!sb.alive) {
+              barrel.mesh.visible = false;
+            }
+          }
+        }
+      }
+
+      if (data.world.discoveredSecrets && data.world.discoveredSecrets.length > 0) {
+        const foundNames = new Set(data.world.discoveredSecrets);
+        for (const sec of this.level.secrets) {
+          if (foundNames.has(sec.name)) {
+            sec.discovered = true;
+            sec.opened = true;
+            sec.openProgress = 1;
+            sec.collider.minY = 99;
+            sec.collider.maxY = 99;
+            if (sec.mode === 'push') {
+              sec.mesh.position.y = sec.baseY + sec.slideHeight;
+            } else {
+              sec.mesh.visible = false;
+            }
+          }
+        }
+      }
+
       this.phase = 'playing';
       this.automapOpen = false;
+      this.deathCause = null;
+      this.deathQuip = null;
       this.audio.startMusic(true);
       this.requestPointerLockSafe();
       this.audio.playNukeSwitch();
@@ -377,33 +551,110 @@ export class NukeGameEngine {
     }
   }
 
+  public loadLastSave(): void {
+    const recent = getMostRecentSaveSlot();
+    if (!recent) {
+      this.showToast('No saved checkpoint found.');
+      this.audio.playEmptyClick();
+      return;
+    }
+    this.loadGame(recent.slotId);
+  }
+
   public quickSave(): void {
     if (this.phase !== 'playing') return;
     this.saveGame('quick');
   }
 
   public quickLoad(): void {
-    if (this.phase !== 'playing' && this.phase !== 'paused') return;
+    if (this.phase !== 'playing' && this.phase !== 'paused' && this.phase !== 'gameover') return;
     this.loadGame('quick');
   }
 
-  public setVolume(v: number): void {
-    this.volume = THREE.MathUtils.clamp(v, 0, 1);
-    this.audio.setMasterVolume(this.volume);
+  private applySettingsToEngine(): void {
+    const s = this.settings;
+    this.volume = s.audio.masterVolume;
+    this.mouseSensitivity = s.controls.mouseSensitivity;
+    this.crosshairStyle = s.controls.crosshairStyle;
+
+    this.audio.applyAudioSettings(
+      s.audio.masterVolume,
+      s.audio.musicVolume,
+      s.audio.sfxVolume,
+      s.audio.voiceEnabled,
+    );
+    this.input.setBindings(s.controls.bindings);
+    this.input.setMouseOptions(s.controls.mouseSensitivity, s.controls.invertY);
+
+    if (this.camera && this.scene) {
+      const distNorm = THREE.MathUtils.clamp(s.graphics.viewDistance / 120, 0.42, 1.5);
+      this.camera.far = Math.max(210, s.graphics.viewDistance + 95);
+      this.camera.updateProjectionMatrix();
+      if (this.scene.fog instanceof THREE.FogExp2) {
+        this.scene.fog.density = 0.0086 / distNorm;
+      }
+    }
+    this.level?.neonLightMaps.setQuality(s.graphics.lightmapQuality);
+  }
+
+  public updateSettings(next: GameSettings): void {
+    this.settings = cloneSettings(next);
+    saveSettings(this.settings);
+    this.applySettingsToEngine();
     this.emitHud();
+  }
+
+  public resetSettings(): void {
+    this.updateSettings(cloneSettings(DEFAULT_SETTINGS));
+  }
+
+  public resetKeyBindings(): void {
+    const next = cloneSettings(this.settings);
+    next.controls.bindings = { ...DEFAULT_BINDINGS };
+    this.updateSettings(next);
+  }
+
+  public previewAudioSetting(kind: 'sfx' | 'music' | 'voice'): void {
+    this.audio.playSettingsPreview(kind);
+  }
+
+  public playTallyTick(final = false): void {
+    this.audio.playTallyTick(final);
+  }
+
+  public setRebindCaptureActive(active: boolean): void {
+    this.input.setRebindCaptureActive(active);
+  }
+
+  public setVolume(v: number): void {
+    const next = cloneSettings(this.settings);
+    next.audio.masterVolume = THREE.MathUtils.clamp(v, 0, 1);
+    this.updateSettings(next);
   }
 
   public setMouseSensitivity(s: number): void {
-    this.mouseSensitivity = THREE.MathUtils.clamp(s, 0.2, 3.0);
-    this.emitHud();
+    const next = cloneSettings(this.settings);
+    next.controls.mouseSensitivity = THREE.MathUtils.clamp(s, 0.2, 3.0);
+    this.updateSettings(next);
   }
 
-  public setCrosshairStyle(style: 'classic' | 'dot' | 'cross'): void {
-    this.crosshairStyle = style;
-    this.emitHud();
+  public setCrosshairStyle(style: CrosshairStyle): void {
+    const next = cloneSettings(this.settings);
+    next.controls.crosshairStyle = style;
+    this.updateSettings(next);
+  }
+
+  public cycleCrosshairStyle(): void {
+    const order: CrosshairStyle[] = ['classic', 'dot', 'cross', 'circle', 'minimal'];
+    const idx = order.indexOf(this.crosshairStyle);
+    const nextStyle = order[(idx + 1) % order.length];
+    this.setCrosshairStyle(nextStyle);
   }
 
   public openSaveLoadMenu(): void {
+    if (this.phase === 'title' || this.phase === 'paused') {
+      this.phaseBeforeSubmenu = this.phase;
+    }
     this.phase = 'save_load';
     if (document.pointerLockElement) {
       document.exitPointerLock?.();
@@ -412,11 +663,122 @@ export class NukeGameEngine {
   }
 
   public openSettingsMenu(): void {
+    if (this.phase === 'title' || this.phase === 'paused') {
+      this.phaseBeforeSubmenu = this.phase;
+    }
     this.phase = 'settings';
     if (document.pointerLockElement) {
       document.exitPointerLock?.();
     }
     this.emitHud();
+  }
+
+  public openCredits(): void {
+    if (this.phase !== 'credits') {
+      this.phaseBeforeCredits = this.phase === 'victory' ? 'victory' : 'title';
+    }
+    this.phase = 'credits';
+    this.audio.unlock();
+    this.audio.startMusic(false);
+    if (document.pointerLockElement) {
+      document.exitPointerLock?.();
+    }
+    this.emitHud();
+  }
+
+  public closeCredits(): void {
+    this.phase = this.phaseBeforeCredits === 'victory' ? 'victory' : 'title';
+    if (this.phase === 'title') {
+      this.audio.stopMusic();
+    }
+    this.emitHud();
+  }
+
+  public toggleDebugMenu(): void {
+    if (!this.debugEnabled) return;
+    this.debugMenuOpen = !this.debugMenuOpen;
+    if (this.debugMenuOpen) {
+      this.input.clearMovementAndMouse();
+      if (document.pointerLockElement) {
+        document.exitPointerLock?.();
+      }
+    }
+    this.emitHud();
+  }
+
+  public closeDebugMenu(): void {
+    if (!this.debugMenuOpen) return;
+    this.debugMenuOpen = false;
+    this.emitHud();
+  }
+
+  public toggleGodMode(): void {
+    if (!this.debugEnabled) return;
+    this.godMode = !this.godMode;
+    this.showToast(this.godMode ? 'DEBUG: GODMODE ON' : 'DEBUG: GODMODE OFF');
+    this.emitHud();
+  }
+
+  public giveAllWeaponsAndAmmo(): void {
+    if (!this.debugEnabled) return;
+    for (const wid of WEAPON_ORDER) {
+      this.ownedWeapons[wid] = true;
+      this.ammo[wid] = WEAPONS[wid].maxAmmo;
+    }
+    this.audio.playPickup(true);
+    this.showToast('DEBUG: ALL WEAPONS & MAX AMMO GRANTED');
+    this.emitHud();
+  }
+
+  public restoreFullSupplies(): void {
+    if (!this.debugEnabled) return;
+    this.health = 200;
+    this.maxHealth = 100;
+    this.armor = 100;
+    this.hasBlueKey = true;
+    this.hasRedKey = true;
+    this.inventory.collectMedkitReserve(100);
+    this.inventory.collectHoloDecoy(5);
+    this.inventory.collectNightVisionBattery(100);
+    this.inventory.collectJetpackFuel(100);
+    this.inventory.collectScuba(100);
+    this.audio.playPickup(true);
+    this.showToast('DEBUG: FULL HEALTH, ARMOR, ITEMS & BLUE/RED KEYS');
+    this.emitHud();
+  }
+
+  public killAllEnemiesDebug(): void {
+    if (!this.debugEnabled) return;
+    for (const enemy of this.enemies) {
+      if (enemy.state !== 'dead') {
+        this.damageEnemy(enemy, 99999, 0, 0, false);
+      }
+    }
+    this.showToast('DEBUG: ALL HOSTILES ELIMINATED');
+    this.emitHud();
+  }
+
+  public unlockExitDoorDebug(): void {
+    if (!this.debugEnabled) return;
+    this.hasBlueKey = true;
+    this.hasRedKey = true;
+    if (!this.doorUnlocked) {
+      unlockSecurityDoor(this.getInteractablesContext());
+    }
+    this.showToast('DEBUG: EXIT SECURITY DOOR UNLOCKED');
+    this.emitHud();
+  }
+
+  public debugJumpToSector(sectorIndex: number): void {
+    if (!this.debugEnabled) return;
+    this.debugMenuOpen = false;
+    this.startNewMission(sectorIndex);
+  }
+
+  public debugTriggerSectorClear(): void {
+    if (!this.debugEnabled) return;
+    this.debugMenuOpen = false;
+    this.triggerSectorComplete();
   }
 
   // Arsenal & Combat feel
@@ -516,6 +878,8 @@ export class NukeGameEngine {
   private automapEnemiesBuffer: AutomapEnemyMarker[] = [];
   private automapElevatorsBuffer: AutomapElevatorMarker[] = [];
   private automapWaterBuffer: AutomapWaterMarker[] = [];
+  private automapKeyDoorsBuffer: AutomapKeyDoorMarker[] = [];
+  private automapKeyMarkersBuffer: AutomapKeyMarker[] = [];
   private automapTrainBuffer: AutomapTrainMarker = {
     minX: 0,
     maxX: 0,
@@ -674,7 +1038,7 @@ export class NukeGameEngine {
     this.skyDomeMesh.position.set(0, 8, 0);
     this.scene.add(this.skyDomeMesh);
 
-    this.level = buildHollywoodLevel(this.textures);
+    this.level = createPlaceholderLevel();
     this.scene.add(this.level.levelGroup);
     this.waterZones = new WaterZoneManager(this.scene, this.level.waterZones);
 
@@ -687,13 +1051,6 @@ export class NukeGameEngine {
 
     // Pre-allocate pools (particles, tracers, shockwaves)
     this.initPools();
-
-    // Pre-populate Sector 1 props so live Title Screen camera sees barrels & pickups
-    this.populateSectorEntities(0);
-
-    if (!this.isSoftwareGl) {
-      this.renderer.compile(this.scene, this.camera);
-    }
 
     this.input = new GameInputController({
       getPhase: () => this.phase,
@@ -718,23 +1075,63 @@ export class NukeGameEngine {
       toggleAutomap: () => this.toggleAutomap(),
       cycleInventory: (dir) => this.cycleInventoryItem(dir),
       useActiveInventoryItem: () => this.useActiveInventoryItem(),
+      cycleCrosshair: () => this.cycleCrosshairStyle(),
       onLookDelta: (dx, dy) => {
         this.playerYaw -= dx;
         this.playerPitch = clampPitch(this.playerPitch - dy);
         this.pendingLookDeltaX += dx;
         this.pendingLookDeltaY += dy;
       },
-      onPointerLockChange: () => {
+      onPointerLockChange: (locked) => {
+        if (locked) {
+          this.pointerLockBlocked = false;
+        }
+        this.emitHud();
+      },
+      onPointerLockError: () => {
+        this.pointerLockBlocked = true;
         this.emitHud();
       },
       quickSave: () => this.quickSave(),
       quickLoad: () => this.quickLoad(),
+      toggleDebugMenu: () => this.toggleDebugMenu(),
     });
 
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('debug') === '1') {
+        this.debugEnabled = true;
+      }
+      (window as unknown as { nukeDebug?: () => string }).nukeDebug = () => {
+        this.debugEnabled = true;
+        this.debugMenuOpen = true;
+        this.input.clearMovementAndMouse();
+        if (document.pointerLockElement) {
+          document.exitPointerLock?.();
+        }
+        this.emitHud();
+        return 'NUKE EM 3D Debug Menu opened (F10 toggles).';
+      };
+    }
+
+    this.applySettingsToEngine();
     this.bindEvents();
     this.emitHud();
+    void this.initInitialSector();
     this.lastTimestamp = performance.now();
     this.scheduleNextFrame();
+  }
+
+  private async initInitialSector(): Promise<void> {
+    const ok = await this.ensureLevelForSector(0);
+    if (!ok || this.disposed) return;
+    if (this.phase === 'title') {
+      this.populateSectorEntities(0);
+    }
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.camera);
+    }
+    this.emitHud();
   }
 
   private buildStarfield(): void {
@@ -845,19 +1242,33 @@ export class NukeGameEngine {
   }
 
   public previewSector(sectorIndex: number): void {
+    void this.previewSectorAsync(sectorIndex);
+  }
+
+  private async previewSectorAsync(sectorIndex: number): Promise<void> {
     const safeIdx = THREE.MathUtils.clamp(sectorIndex, 0, SECTORS.length - 1);
     if (this.phase !== 'title') return;
     if (this.sectorIdx === safeIdx && this.loadedLevelMapIndex === safeIdx) return;
     this.sectorIdx = safeIdx;
-    this.ensureLevelForSector(safeIdx);
+    this.audio.setMusicSector(safeIdx);
+    const ok = await this.ensureLevelForSector(safeIdx);
+    if (!ok || this.disposed || this.phase !== 'title') return;
     this.populateSectorEntities(safeIdx);
     this.emitHud();
   }
 
   public startNewMission(sectorIndex = 0): void {
+    void this.startNewMissionAsync(sectorIndex);
+  }
+
+  private async startNewMissionAsync(sectorIndex = 0): Promise<void> {
     const safeIdx = THREE.MathUtils.clamp(sectorIndex, 0, SECTORS.length - 1);
     this.audio.unlock();
+    this.audio.setMusicSector(safeIdx);
     this.audio.startMusic(true);
+    const ok = await this.ensureLevelForSector(safeIdx);
+    if (!ok || this.disposed) return;
+
     this.sectorIdx = safeIdx;
     this.health = 100;
     this.armor = 50;
@@ -887,10 +1298,22 @@ export class NukeGameEngine {
       tripbomb: 0,
     };
     this.score = 0;
-    this.loadSector(safeIdx);
+    this.campaignStats = {
+      kills: 0,
+      enemiesTotal: 0,
+      secretsFound: 0,
+      secretsTotal: 0,
+      shotsFired: 0,
+      shotsHit: 0,
+      damageTaken: 0,
+      barrelsBlown: 0,
+      elapsedSeconds: 0,
+      score: 0,
+    };
+    this.loadSectorSync(safeIdx);
     this.phase = 'playing';
     this.viewmodel.root.visible = false;
-    this.quips.trigger('enter_level', { force: true });
+    this.quips.trigger(safeIdx === 2 ? 'stadium_enter' : 'enter_level', { force: true });
     this.requestPointerLockSafe();
     this.emitHud();
     this.emitWeaponOverlay(0, 0);
@@ -903,6 +1326,10 @@ export class NukeGameEngine {
 
   public setPlayerDamageHandler(handler: ((event: PlayerDamageVisualEvent) => void) | null): void {
     this.onPlayerDamage = handler;
+  }
+
+  public setWebglContextHandler(handler: ((lost: boolean) => void) | null): void {
+    this.onWebglContextChange = handler;
   }
 
   private emitWeaponOverlay(swayX = 0, swayY = 0): void {
@@ -931,12 +1358,19 @@ export class NukeGameEngine {
   }
 
   public startNextSector(): void {
+    void this.startNextSectorAsync();
+  }
+
+  private async startNextSectorAsync(): Promise<void> {
     const next = this.sectorIdx + 1;
     if (next >= SECTORS.length) {
       this.startNewMission(0);
       return;
     }
     this.audio.unlock();
+    const ok = await this.ensureLevelForSector(next);
+    if (!ok || this.disposed) return;
+
     this.sectorIdx = next;
     this.inventory.resetForNextSector();
     this.setNightVisionVisual(false);
@@ -961,16 +1395,22 @@ export class NukeGameEngine {
     if (this.ownedWeapons.tripbomb) {
       this.ammo.tripbomb = Math.min(WEAPONS.tripbomb.maxAmmo, this.ammo.tripbomb + 2);
     }
-    this.loadSector(next);
+    this.loadSectorSync(next);
     this.phase = 'playing';
     this.viewmodel.root.visible = false;
-    this.quips.trigger('enter_level', { force: true });
+    this.quips.trigger(next === 2 ? 'stadium_enter' : 'enter_level', { force: true });
     this.requestPointerLockSafe();
     this.emitHud();
     this.emitWeaponOverlay(0, 0);
   }
 
   public resumeGame(): void {
+    if (this.phase === 'save_load' || this.phase === 'settings') {
+      this.phase = this.phaseBeforeSubmenu === 'paused' ? 'paused' : 'title';
+      this.emitHud();
+      this.emitWeaponOverlay(0, 0);
+      return;
+    }
     if (this.phase !== 'paused') return;
     this.phase = 'playing';
     this.input.keysHeld.clear();
@@ -994,8 +1434,13 @@ export class NukeGameEngine {
   }
 
   public returnToTitle(): void {
+    void this.returnToTitleAsync();
+  }
+
+  private async returnToTitleAsync(): Promise<void> {
     this.phase = 'title';
     this.automapOpen = false;
+    this.debugMenuOpen = false;
     this.input.clearMovementAndMouse();
     this.crouchToggled = false;
     this.crouchBlend = 0;
@@ -1008,6 +1453,8 @@ export class NukeGameEngine {
     this.oxygen = 100;
     this.drowningTickTimer = 0.35;
     this.drowningQuipArmed = true;
+    this.deathCause = null;
+    this.deathQuip = null;
     this.resetRampage();
     this.inventory.nightVisionActive = false;
     this.inventory.jetpackArmed = false;
@@ -1022,7 +1469,8 @@ export class NukeGameEngine {
     if (document.pointerLockElement) {
       document.exitPointerLock?.();
     }
-    this.ensureLevelForSector(this.sectorIdx);
+    const ok = await this.ensureLevelForSector(this.sectorIdx);
+    if (!ok || this.disposed) return;
     resetPlatforms(this.level.platforms);
     this.populateSectorEntities(this.sectorIdx);
     this.emitHud();
@@ -1086,47 +1534,101 @@ export class NukeGameEngine {
   }
 
   // ===========================================================================
-  // SECTOR LOADING
+  // SECTOR LOADING (DYNAMIC CODE-SPLIT LEVEL IMPORTS)
   // ===========================================================================
-  private ensureLevelForSector(index: number): void {
-    const mapIdx = index >= 1 ? 1 : 0;
-    if (this.loadedLevelMapIndex === mapIdx) return;
+  private async ensureLevelForSector(index: number): Promise<boolean> {
+    const mapIdx = index >= 2 ? 2 : index >= 1 ? 1 : 0;
+    if (this.loadedLevelMapIndex === mapIdx) return true;
 
-    this.waterZones.dispose(this.scene);
-    this.scene.remove(this.level.levelGroup);
-    this.level.dispose();
+    const token = ++this.sectorLoadToken;
+    this.loadingSector = true;
+    this.emitHud();
 
-    this.level =
-      mapIdx === 1 ? buildMetroBioLevel(this.textures) : buildHollywoodLevel(this.textures);
-    this.loadedLevelMapIndex = mapIdx;
-    this.scene.add(this.level.levelGroup);
-    this.waterZones = new WaterZoneManager(this.scene, this.level.waterZones);
+    try {
+      const built =
+        mapIdx === 2
+          ? (await import('./level3')).buildStadiumLevel(this.textures)
+          : mapIdx === 1
+            ? (await import('./level2')).buildMetroBioLevel(this.textures)
+            : (await import('./level')).buildHollywoodLevel(this.textures);
+
+      if (this.disposed || token !== this.sectorLoadToken) {
+        built.dispose();
+        return false;
+      }
+
+      this.waterZones.dispose(this.scene);
+      this.scene.remove(this.level.levelGroup);
+      this.level.dispose();
+
+      this.level = built;
+      this.loadedLevelMapIndex = mapIdx;
+      this.scene.add(this.level.levelGroup);
+      this.waterZones = new WaterZoneManager(this.scene, this.level.waterZones);
+      this.level.neonLightMaps.setQuality(this.settings.graphics.lightmapQuality);
+      this.loadingSector = false;
+      return true;
+    } catch (err) {
+      console.error('Failed to load sector level module:', err);
+      this.loadingSector = false;
+      this.showToast('Failed to load level data.');
+      this.emitHud();
+      return false;
+    }
   }
 
-  private loadSector(index: number): void {
-    this.ensureLevelForSector(index);
-
+  private loadSectorSync(index: number): void {
+    this.audio.setMusicSector(index);
     this.elapsedSeconds = 0;
     this.kills = 0;
     this.secretsFound = 0;
     this.shotsFired = 0;
     this.shotsHit = 0;
+    this.damageTaken = 0;
     this.barrelsBlown = 0;
+    this.deathCause = null;
+    this.deathQuip = null;
+    this.completionQuip = null;
+    this.completionQuipGrade = null;
+    this.isNewBestTime = false;
+    this.bestTimeSeconds = null;
+    this.previousBestTimeSeconds = null;
+    this.sectorCompletionRecorded = false;
     this.hasBlueKey = false;
+    this.hasRedKey = false;
     this.doorUnlocked = false;
+    this.redDoorUnlocked = false;
     this.doorOpenAmount = 0;
+    this.bossPreTriggered = false;
+    this.scoreboardHazardTimer = 0;
     this.secretBanner = null;
     this.secretBannerTimer = 0;
 
-    // Reset door position, texture, & collider
+    // Reset door position, texture, & collider (preserving baseY elevation)
     this.level.doorMesh.position.y = this.level.doorPos.baseY;
     const doorMat = this.level.doorMesh.material as THREE.MeshStandardMaterial;
     doorMat.map = this.textures.securityDoorLocked;
     doorMat.emissive.setHex(0x1d4ed8);
     doorMat.needsUpdate = true;
     this.level.doorLight.color.setHex(0x3b82f6);
-    this.level.doorCollider.minY = 0;
-    this.level.doorCollider.maxY = 3.8;
+    this.level.doorCollider.minY = this.level.doorPos.baseY - 1.9;
+    this.level.doorCollider.maxY = this.level.doorPos.baseY + 1.9;
+
+    if (this.level.keyDoors) {
+      for (const kd of this.level.keyDoors) {
+        kd.unlocked = false;
+        kd.openAmount = 0;
+        kd.mesh.position.y = kd.baseY;
+        kd.collider.minY = kd.minY;
+        kd.collider.maxY = kd.maxY;
+        const kMat = kd.mesh.material as THREE.MeshStandardMaterial;
+        kMat.emissive.setHex(kd.keyColor === 'red' ? 0xb91c1c : 0x1d4ed8);
+        kMat.needsUpdate = true;
+        if (kd.light) {
+          kd.light.color.setHex(kd.keyColor === 'red' ? 0xef4444 : 0x3b82f6);
+        }
+      }
+    }
 
     // Reset all 5 Secret Rooms, Breakable Vents & Cracked Walls
     for (const sec of this.level.secrets) {
@@ -1250,7 +1752,8 @@ export class NukeGameEngine {
     rig.root.position.set(x, y, z);
     this.dynamicGroup.add(rig.root);
 
-    const maxHp = Math.round(base.hp * diff.enemyHpMult);
+    const variantHpMult = type === 'boss' && this.sectorIdx === 2 ? 2100 / 1800 : 1;
+    const maxHp = Math.round(base.hp * variantHpMult * diff.enemyHpMult);
     return {
       id: this.nextEntityId++,
       type,
@@ -1300,6 +1803,8 @@ export class NukeGameEngine {
       summonCooldown: type === 'commander' ? 5.0 + Math.random() * 2.5 : undefined,
       bossPhase: type === 'boss' ? 1 : undefined,
       bossSpecialCooldown: type === 'boss' ? 5.5 : undefined,
+      bossVariant: type === 'boss' ? (this.sectorIdx === 2 ? 'stadium' : 'reactor') : undefined,
+      floodStunTimer: type === 'boss' ? 0 : undefined,
       warningTimer: 0,
       facingYaw: Math.atan2(this.playerX - x, this.playerZ - z),
       spriteDirBin: 0,
@@ -1324,6 +1829,20 @@ export class NukeGameEngine {
     this.enemies.push(entity);
     this.totalEnemiesInSector++;
     return entity;
+  }
+
+  private getBossDisplayName(): string {
+    return this.sectorIdx === 2 ? 'STADIUM OVERLORD' : 'BIO-REACTOR OVERLORD';
+  }
+
+  private isStadiumFloodlightsActive(): boolean {
+    const props = this.level.interactiveProps;
+    for (let i = 0; i < props.length; i++) {
+      if (props[i].id === 'floodlight_fusebox') {
+        return props[i].toggleState;
+      }
+    }
+    return false;
   }
 
   private isBossAlive(): boolean {
@@ -1397,12 +1916,21 @@ export class NukeGameEngine {
 
   private onContextLost = (e: Event) => {
     e.preventDefault();
+    this.onWebglContextChange?.(true);
+  };
+
+  private onContextRestored = () => {
+    this.onWebglContextChange?.(false);
+    if (!this.isSoftwareGl) {
+      this.renderer.compile(this.scene, this.camera);
+    }
   };
 
   private bindEvents(): void {
     this.input.bind();
     window.addEventListener('resize', this.onResize);
     this.renderer.domElement.addEventListener('webglcontextlost', this.onContextLost);
+    this.renderer.domElement.addEventListener('webglcontextrestored', this.onContextRestored);
   }
 
   // ===========================================================================
@@ -2275,13 +2803,14 @@ export class NukeGameEngine {
       if (distToPlayer < radius * 0.72) {
         const selfDmg = Math.round(28 * (1 - distToPlayer / (radius * 0.72)));
         if (selfDmg > 2) {
-          this.damagePlayer(selfDmg, x, z, 0.24);
+          this.damagePlayer(selfDmg, x, z, 0.24, 'Explosive Blast Backfire');
         }
       }
     } else if (distToPlayer < radius) {
       const blastDmg = Math.round(maxDamage * (0.3 + 0.7 * (1 - distToPlayer / radius)));
       if (blastDmg > 2) {
-        this.damagePlayer(blastDmg, x, z, 0.45);
+        const cause = ownerEnemyId !== undefined ? 'Sentry / Grenade Blast' : 'Nuke Barrel Explosion';
+        this.damagePlayer(blastDmg, x, z, 0.45, cause);
       }
     }
   }
@@ -2508,10 +3037,11 @@ export class NukeGameEngine {
         this.cameraShake.addImpact(1.2);
         this.hitstopTimer = Math.max(this.hitstopTimer, 0.085);
         this.quips.trigger('boss_kill', { force: true });
+        this.level.onBossDefeated?.();
         if (!this.doorUnlocked) {
           unlockSecurityDoor(this.getInteractablesContext());
         }
-        this.showToast('BIO-REACTOR OVERLORD DESTROYED! EXIT UNLOCKED!');
+        this.showToast(`${this.getBossDisplayName()} DESTROYED! EXIT UNLOCKED!`);
         this.recordKillForRampage();
         this.emitHud();
         return true;
@@ -2562,13 +3092,20 @@ export class NukeGameEngine {
     return false;
   }
 
-  private damagePlayer(amount: number, sourceX?: number, sourceZ?: number, heavyBonus = 0): void {
-    if (this.phase !== 'playing' || amount <= 0) return;
+  private damagePlayer(
+    amount: number,
+    sourceX?: number,
+    sourceZ?: number,
+    heavyBonus = 0,
+    cause = 'Alien Firepower',
+  ): void {
+    if (this.phase !== 'playing' || amount <= 0 || this.godMode) return;
     // Armor absorbs 55% of incoming damage
     const armorAbsorb = Math.min(this.armor, Math.ceil(amount * 0.55));
     this.armor -= armorAbsorb;
     const hpLoss = Math.max(1, amount - armorAbsorb);
     this.health = Math.max(0, this.health - hpLoss);
+    this.damageTaken += hpLoss;
 
     const flashBoost = THREE.MathUtils.clamp(0.32 + amount * 0.024, 0.35, 0.92);
     this.damageFlash = Math.min(1, this.damageFlash + flashBoost);
@@ -2607,6 +3144,9 @@ export class NukeGameEngine {
 
     if (this.health <= 0) {
       this.phase = 'gameover';
+      this.deathCause = cause;
+      this.deathQuip =
+        this.quips.trigger('player_death', { force: true }) ?? this.quips.pick('player_death');
       this.input.clearMovementAndMouse();
       this.activeHazard = 'none';
       this.underwater = false;
@@ -2617,7 +3157,6 @@ export class NukeGameEngine {
       if (document.pointerLockElement) {
         document.exitPointerLock?.();
       }
-      this.showToast('Down, but never out.');
     } else if (this.health <= 30 && this.lowHealthQuipArmed) {
       this.lowHealthQuipArmed = false;
       this.quips.trigger('low_health');
@@ -2631,12 +3170,13 @@ export class NukeGameEngine {
     sourceX: number,
     sourceZ: number,
   ): void {
-    if (this.phase !== 'playing' || amount <= 0) return;
+    if (this.phase !== 'playing' || amount <= 0 || this.godMode) return;
     // Armor partially shields against acid/heat (35%) while health still ticks down steadily
     const armorAbsorb = Math.min(this.armor, Math.floor(amount * 0.35));
     this.armor -= armorAbsorb;
     const hpLoss = Math.max(1, amount - armorAbsorb);
     this.health = Math.max(0, this.health - hpLoss);
+    this.damageTaken += hpLoss;
 
     this.damageFlash = Math.min(0.65, this.damageFlash + 0.24);
     this.cameraShake.addDamage(
@@ -2670,6 +3210,10 @@ export class NukeGameEngine {
 
     if (this.health <= 0) {
       this.phase = 'gameover';
+      this.deathCause =
+        kind === 'toxic' ? 'Melted by Radioactive Waste' : 'Burned in Barrel Wreckage';
+      this.deathQuip =
+        this.quips.trigger('player_death', { force: true }) ?? this.quips.pick('player_death');
       this.input.clearMovementAndMouse();
       this.activeHazard = 'none';
       this.underwater = false;
@@ -2689,9 +3233,10 @@ export class NukeGameEngine {
   }
 
   private applyDrowningDamage(amount: number): void {
-    if (this.phase !== 'playing' || amount <= 0) return;
+    if (this.phase !== 'playing' || amount <= 0 || this.godMode) return;
     // Drowning bypasses ballistic armor directly to health
     this.health = Math.max(0, this.health - amount);
+    this.damageTaken += amount;
     this.damageFlash = Math.min(0.68, this.damageFlash + 0.28);
     this.cameraShake.addImpact(0.18);
     this.audio.playDrowningGasp();
@@ -2706,6 +3251,9 @@ export class NukeGameEngine {
 
     if (this.health <= 0) {
       this.phase = 'gameover';
+      this.deathCause = 'Drowned in the Deep';
+      this.deathQuip =
+        this.quips.trigger('player_death', { force: true }) ?? this.quips.pick('player_death');
       this.input.clearMovementAndMouse();
       this.activeHazard = 'none';
       this.underwater = false;
@@ -2955,7 +3503,9 @@ export class NukeGameEngine {
       armor: this.armor,
       maxArmor: this.maxArmor,
       hasBlueKey: this.hasBlueKey,
+      hasRedKey: this.hasRedKey,
       doorUnlocked: this.doorUnlocked,
+      redDoorUnlocked: this.redDoorUnlocked,
       doorOpenAmount: this.doorOpenAmount,
       activeWeapon: this.activeWeapon,
       activePipeBombsCount: this.pipeBombs.length,
@@ -2971,11 +3521,17 @@ export class NukeGameEngine {
       setArmor: (v) => {
         this.armor = v;
       },
-      setHasBlueKey: (v) => {
+      setHasBlueKey: (v: boolean) => {
         this.hasBlueKey = v;
+      },
+      setHasRedKey: (v: boolean) => {
+        this.hasRedKey = v;
       },
       setDoorUnlocked: (v) => {
         this.doorUnlocked = v;
+      },
+      setRedDoorUnlocked: (v: boolean) => {
+        this.redDoorUnlocked = v;
       },
       setDoorOpenAmount: (v) => {
         this.doorOpenAmount = v;
@@ -3012,6 +3568,24 @@ export class NukeGameEngine {
       isCameraRadarActive: () => this.enemyScanTimer > 0,
       collectInventoryItem: (type) => this.collectInventoryItem(type),
       isExitLockedByBoss: () => this.isBossAlive(),
+      bossDisplayName: this.getBossDisplayName(),
+      damageBossInArena: (amount, x, y, z, reason) => {
+        this.spawnParticles(x, y, z, 0x38bdf8, 16, 8.5);
+        for (let i = 0; i < this.enemies.length; i++) {
+          const boss = this.enemies[i];
+          if (boss.type === 'boss' && boss.state !== 'dead') {
+            boss.floodStunTimer = 3.2;
+            this.spawnParticles(boss.x, boss.y + 2.0, boss.z, 0x38bdf8, 22, 9.5);
+            this.spawnParticles(boss.x, boss.y + 1.8, boss.z, 0xfef08a, 14, 7.5);
+            this.spawnShockwave(boss.x, boss.y + 0.3, boss.z, 8.5);
+            this.damageEnemy(boss, amount, 0, 0, false, boss.x, boss.y + 1.8, boss.z, true);
+            this.showToast(reason);
+            this.emitHud();
+            return;
+          }
+        }
+        this.showToast('FLOODLIGHT PYLON SHATTERED!');
+      },
     };
   }
 
@@ -3184,8 +3758,8 @@ export class NukeGameEngine {
       resolveHorizontalCollision: (x, z, footY, radius, height) =>
         this.resolveHorizontalCollision(x, z, footY, radius, height),
       getFloorHeightAt: (x, z, currentFootY) => this.getFloorHeightAt(x, z, currentFootY),
-      damagePlayer: (amount, sourceX, sourceZ, heavyBonus) =>
-        this.damagePlayer(amount, sourceX, sourceZ, heavyBonus),
+      damagePlayer: (amount, sourceX, sourceZ, heavyBonus, cause) =>
+        this.damagePlayer(amount, sourceX, sourceZ, heavyBonus, cause),
       shatterFrozenEnemy: (enemy) => this.shatterFrozenEnemy(enemy),
       flashEnemyMuzzle: (x, y, z, colorHex) => this.flashEnemyMuzzle(x, y, z, colorHex),
       spawnParticles: (x, y, z, colorHex, count, speed) =>
@@ -3209,12 +3783,12 @@ export class NukeGameEngine {
         this.triggerExplosion(x, y, z, radius, maxDamage, fromPlayer, ownerEnemyId),
       spawnShockwave: (x, y, z, maxRadius) => this.spawnShockwave(x, y, z, maxRadius),
       showToast: (msg) => this.showToast(msg),
+      areFloodlightsActive: () => this.isStadiumFloodlightsActive(),
     };
   }
 
   private triggerSectorComplete(): void {
     this.audio.playNukeSwitch();
-    this.quips.trigger('exit_level', { force: true });
     this.score += 500 + this.health * 5;
     this.automapOpen = false;
     this.resetRampage();
@@ -3224,6 +3798,41 @@ export class NukeGameEngine {
     if (document.pointerLockElement) {
       document.exitPointerLock?.();
     }
+
+    const elapsed = Math.floor(this.elapsedSeconds);
+    const bestRes = recordBestTime(this.sectorIdx, this.difficulty, elapsed, this.score);
+    this.isNewBestTime = bestRes.isNewBest;
+    this.bestTimeSeconds = bestRes.bestTime;
+    this.previousBestTimeSeconds = bestRes.previousBest;
+
+    const killRatio = this.totalEnemiesInSector > 0 ? this.kills / this.totalEnemiesInSector : 1;
+    const secretRatio =
+      this.level.secrets.length > 0 ? this.secretsFound / this.level.secrets.length : 1;
+    const accuracyRatio = this.shotsFired > 0 ? this.shotsHit / this.shotsFired : 1;
+    const isGood = killRatio >= 0.7 && (accuracyRatio >= 0.25 || secretRatio >= 0.4);
+    this.completionQuipGrade = isGood ? 'good' : 'bad';
+    const cat = isGood ? 'stats_good' : 'stats_bad';
+    this.completionQuip =
+      this.quips.trigger(cat, { force: true }) ?? this.quips.pick(cat);
+
+    if (!this.sectorCompletionRecorded) {
+      this.sectorCompletionRecorded = true;
+      this.campaignStats.kills += this.kills;
+      this.campaignStats.enemiesTotal += this.totalEnemiesInSector;
+      this.campaignStats.secretsFound += this.secretsFound;
+      this.campaignStats.secretsTotal += this.level.secrets.length;
+      this.campaignStats.shotsFired += this.shotsFired;
+      this.campaignStats.shotsHit += this.shotsHit;
+      this.campaignStats.damageTaken += this.damageTaken;
+      this.campaignStats.barrelsBlown += this.barrelsBlown;
+      this.campaignStats.elapsedSeconds += elapsed;
+      this.campaignStats.score = this.score;
+    }
+
+    if (this.sectorIdx + 1 < SECTORS.length) {
+      setUnlockedMaxSector(this.sectorIdx + 1);
+    }
+
     this.phase = this.sectorIdx + 1 >= SECTORS.length ? 'victory' : 'sector_clear';
     this.emitHud();
   }
@@ -3353,8 +3962,8 @@ export class NukeGameEngine {
       p.mesh.position.y = p.baseY + Math.sin(this.titleTime * 3.2 + p.id) * 0.14;
     }
 
-    if (this.phase === 'title') {
-      // Smooth atmospheric Title Screen camera pan overlooking the active sector
+    if (this.phase === 'title' || this.phase === 'credits') {
+      // Smooth atmospheric Title/Credits camera pan overlooking the active sector
       const orb = this.level.titleCamOrbit;
       const tgt = this.level.titleCamTarget;
       const angle = this.titleTime * 0.16;
@@ -3458,6 +4067,31 @@ export class NukeGameEngine {
     updateEnemiesAI(this.getEnemyAIContext(), dt);
     updateBarrels(interactCtx, dt);
     this.updateHazardZones(dt);
+    if (this.sectorIdx === 2 && !this.bossPreTriggered && this.playerZ < -46.5 && this.playerY >= 5.2) {
+      this.bossPreTriggered = true;
+      this.quips.trigger('boss_pre', { force: true });
+    }
+    const sbHazard = this.level.scoreboardHazardBounds;
+    if (
+      sbHazard &&
+      sbHazard.isActive() &&
+      this.playerX >= sbHazard.minX &&
+      this.playerX <= sbHazard.maxX &&
+      this.playerY >= sbHazard.minY &&
+      this.playerY <= sbHazard.maxY &&
+      this.playerZ >= sbHazard.minZ &&
+      this.playerZ <= sbHazard.maxZ
+    ) {
+      this.scoreboardHazardTimer -= dt;
+      if (this.scoreboardHazardTimer <= 0) {
+        this.scoreboardHazardTimer = 0.55;
+        this.spawnParticles(this.playerX, this.playerY + 1.0, this.playerZ, 0x38bdf8, 8, 5.2);
+        this.spawnParticles(this.playerX, this.playerY + 1.0, this.playerZ, 0xfef08a, 5, 4.4);
+        this.damagePlayer(9, 0, sbHazard.minZ, 0.25, 'Scoreboard High-Voltage Grid');
+      }
+    } else {
+      this.scoreboardHazardTimer = 0;
+    }
     this.updateProjectiles(dt);
     this.updatePipeBombs(dt);
     this.updateTripbombs(dt);
@@ -3589,7 +4223,7 @@ export class NukeGameEngine {
           this.playerVz += pushDirZ * 9.5;
           this.playerVy = Math.max(this.playerVy, 4.5);
           this.grounded = false;
-          this.damagePlayer(35, plat.x, plat.z, 0.55);
+          this.damagePlayer(35, plat.x, plat.z, 0.55, 'Struck by Metro Express');
           this.showToast('STRUCK BY METRO EXPRESS!');
         }
       }
@@ -3615,14 +4249,14 @@ export class NukeGameEngine {
 
   private updatePlayerMovement(dt: number): void {
     const keys = this.input.keysHeld;
-    // Keyboard look support (Arrow Left/Right or Q)
+    // Keyboard look support (bound turnLeft/turnRight or fallback KeyQ)
     const turnSpeed = 2.15;
-    if (keys.has('ArrowLeft') || keys.has('KeyQ')) {
+    if (this.input.isActionHeld('turnLeft') || keys.has('KeyQ')) {
       const step = turnSpeed * dt;
       this.playerYaw += step;
       this.pendingLookDeltaX -= step;
     }
-    if (keys.has('ArrowRight')) {
+    if (this.input.isActionHeld('turnRight')) {
       const step = turnSpeed * dt;
       this.playerYaw -= step;
       this.pendingLookDeltaX += step;
@@ -3630,13 +4264,13 @@ export class NukeGameEngine {
 
     let moveForward = 0;
     let moveRight = 0;
-    if (keys.has('KeyW') || keys.has('ArrowUp')) moveForward += 1;
-    if (keys.has('KeyS') || keys.has('ArrowDown')) moveForward -= 1;
-    if (keys.has('KeyD')) moveRight += 1;
-    if (keys.has('KeyA')) moveRight -= 1;
+    if (this.input.isActionHeld('moveForward')) moveForward += 1;
+    if (this.input.isActionHeld('moveBackward')) moveForward -= 1;
+    if (this.input.isActionHeld('moveRight')) moveRight += 1;
+    if (this.input.isActionHeld('moveLeft')) moveRight -= 1;
 
     // Crouch state & smooth eye/collider height transition with ceiling headroom check
-    const crouchHeld = keys.has('ControlLeft') || keys.has('ControlRight');
+    const crouchHeld = this.input.isActionHeld('crouchHold') || keys.has('ControlRight');
     const wantsCrouch = crouchHeld || this.crouchToggled;
     const ceilBefore = this.getCeilingHeightAt(this.playerX, this.playerZ, this.playerY, 0.5);
     const hasStandingHeadroom = ceilBefore >= this.playerY + PLAYER_STAND_HEIGHT + 0.04;
@@ -3678,7 +4312,8 @@ export class NukeGameEngine {
       this.spawnParticles(this.playerX, waterSample.surfaceY + 0.08, this.playerZ, 0xbae6fd, 12, 4.6);
     }
 
-    const sprinting = (keys.has('ShiftLeft') || keys.has('ShiftRight')) && this.crouchBlend < 0.35;
+    const sprinting =
+      (this.input.isActionHeld('sprint') || keys.has('ShiftRight')) && this.crouchBlend < 0.35;
     const baseStandSpeed = this.underwater ? (sprinting ? 6.6 : 5.4) : sprinting ? 12.2 : 8.6;
     const maxSpeed = THREE.MathUtils.lerp(baseStandSpeed, this.underwater ? 4.2 : 5.0, this.crouchBlend);
 
@@ -3699,7 +4334,7 @@ export class NukeGameEngine {
     this.playerVz = THREE.MathUtils.damp(this.playerVz, wishZ, accel, dt);
 
     // Jump, Swimming Ascend/Descend, & Jetpack Boost
-    const jumpHeld = keys.has('Space');
+    const jumpHeld = this.input.isActionHeld('jump');
     const jumpJustPressed = jumpHeld && !this.jumpHeldPrev;
     this.jumpHeldPrev = jumpHeld;
 
@@ -4404,11 +5039,24 @@ export class NukeGameEngine {
                   : p.kind === 'slug'
                     ? 0.28
                     : 0;
+              const projCause =
+                p.kind === 'buckshot'
+                  ? 'Pig Cop Buckshot'
+                  : p.kind === 'slug'
+                    ? 'Enforcer Heavy Slug'
+                    : p.kind === 'psi_ring'
+                      ? 'Octabrain Psychic Blast'
+                      : p.kind === 'boss_plasma'
+                        ? `${this.getBossDisplayName()} Plasma`
+                        : p.kind === 'bio_spike'
+                          ? 'Alien Commander Bio-Spike'
+                          : 'Alien Laser Bolt';
               this.damagePlayer(
                 p.damage,
                 p.x - p.vx * 0.08,
                 p.z - p.vz * 0.08,
                 heavyBonus,
+                projCause,
               );
             }
           } else if (
@@ -4575,6 +5223,9 @@ export class NukeGameEngine {
   // POOLED VISUAL EFFECTS
   // ===========================================================================
   private spawnParticles(x: number, y: number, z: number, colorHex: number, count: number, speed: number): void {
+    const intensity = this.settings.graphics.particleIntensity;
+    if (intensity <= 0.02) return;
+    const targetCount = Math.max(1, Math.round(count * intensity));
     let spawned = 0;
     for (const p of this.particles) {
       if (p.active) continue;
@@ -4590,7 +5241,7 @@ export class NukeGameEngine {
       p.baseScale = 0.7 + Math.random() * 1.0;
       p.mesh.scale.setScalar(p.baseScale);
       spawned++;
-      if (spawned >= count) break;
+      if (spawned >= targetCount) break;
     }
   }
 
@@ -4897,6 +5548,10 @@ export class NukeGameEngine {
     isKill: boolean,
     isExplosive = false,
   ): void {
+    const bloodIntensity = this.settings.graphics.bloodIntensity;
+    if (bloodIntensity <= 0.02) return;
+    const sizeScale = 0.72 + bloodIntensity * 0.28;
+
     // Rich visceral blood tone per monster (all unmistakably arterial/gore crimson)
     const tint =
       enemy.type === 'pigcop'
@@ -4926,7 +5581,7 @@ export class NukeGameEngine {
         5.8,
       );
       if (wallHit) {
-        const wSize = 0.65 + Math.random() * 0.55;
+        const wSize = (0.65 + Math.random() * 0.55) * sizeScale;
         this.spawnBloodWallDecal(
           wallHit.x,
           wallHit.y,
@@ -4945,7 +5600,7 @@ export class NukeGameEngine {
         enemy.x + ndx * spreadDist + (Math.random() - 0.5) * 0.5,
         enemy.z + ndz * spreadDist + (Math.random() - 0.5) * 0.5,
         enemy.y,
-        0.58 + Math.random() * 0.52,
+        (0.58 + Math.random() * 0.52) * sizeScale,
         tint,
         0.65,
         0.16,
@@ -4954,7 +5609,7 @@ export class NukeGameEngine {
     }
 
     // LETHAL KILL: Organic expanding death blood pool under fallen enemy!
-    const poolSize = (isExplosive ? 2.15 : 1.75) + Math.random() * 0.55;
+    const poolSize = ((isExplosive ? 2.15 : 1.75) + Math.random() * 0.55) * sizeScale;
     this.spawnBloodFloorDecal(
       enemy.x + ndx * 0.35,
       enemy.z + ndz * 0.35,
@@ -4966,7 +5621,8 @@ export class NukeGameEngine {
     );
 
     // Multi-directional arterial burst spraying nearby walls & surrounding floor!
-    const rayCount = isExplosive ? 6 : 4;
+    const baseRayCount = isExplosive ? 6 : 4;
+    const rayCount = Math.max(1, Math.round(baseRayCount * bloodIntensity));
     for (let i = 0; i < rayCount; i++) {
       let rx: number;
       let ry: number;
@@ -5037,6 +5693,7 @@ export class NukeGameEngine {
 
     for (const col of this.level.colliders) {
       if (col.tag === 'security_door') continue;
+      if (col.tag && col.tag.startsWith('keydoor:')) continue;
       if (
         col.tag === 'destructible:l2_train_glass' ||
         (col.tag && (col.tag.startsWith('platform:') || col.tag.startsWith('train:')))
@@ -5147,6 +5804,37 @@ export class NukeGameEngine {
       });
     }
 
+    this.automapKeyDoorsBuffer.length = 0;
+    if (this.level.keyDoors) {
+      for (let i = 0; i < this.level.keyDoors.length; i++) {
+        const kd = this.level.keyDoors[i];
+        this.automapKeyDoorsBuffer.push({
+          id: kd.id,
+          color: kd.keyColor,
+          label: kd.label,
+          minX: kd.collider.minX,
+          maxX: kd.collider.maxX,
+          minZ: kd.collider.minZ,
+          maxZ: kd.collider.maxZ,
+          unlocked: kd.unlocked,
+        });
+      }
+    }
+
+    this.automapKeyMarkersBuffer.length = 0;
+    for (let i = 0; i < this.pickups.length; i++) {
+      const p = this.pickups[i];
+      if (p.collected) continue;
+      if (p.type === 'blue_key' || p.type === 'red_key') {
+        this.automapKeyMarkersBuffer.push({
+          x: p.x,
+          z: p.z,
+          color: p.type === 'red_key' ? 'red' : 'blue',
+          collected: false,
+        });
+      }
+    }
+
     return {
       bounds: { ...this.level.bounds },
       playerX: this.playerX,
@@ -5158,6 +5846,7 @@ export class NukeGameEngine {
         minZ: this.level.doorCollider.minZ,
         maxZ: this.level.doorCollider.maxZ,
         unlocked: this.doorUnlocked,
+        keyColor: this.level.exitDoorKeyColor,
       },
       nukeSwitch: {
         x: this.level.nukeSwitchPos.x,
@@ -5168,6 +5857,10 @@ export class NukeGameEngine {
       elevators: this.automapElevatorsBuffer,
       train: hasTrain ? this.automapTrainBuffer : null,
       waterZones: this.automapWaterBuffer,
+      keyDoors: this.automapKeyDoorsBuffer,
+      keyMarkers: this.automapKeyMarkersBuffer,
+      hasBlueKey: this.hasBlueKey,
+      hasRedKey: this.hasRedKey,
       enemies: scannedEnemies,
       enemyScanRemaining: this.enemyScanTimer > 0 ? Math.ceil(this.enemyScanTimer) : 0,
     };
@@ -5179,10 +5872,12 @@ export class NukeGameEngine {
     for (let i = 0; i < this.enemies.length; i++) {
       const e = this.enemies[i];
       if (e.type === 'boss' && e.state !== 'dead') {
-        const active = e.state !== 'idle' || this.playerZ < -12;
+        const active =
+          e.state !== 'idle' ||
+          (this.sectorIdx === 2 ? this.playerZ < -46.5 && this.playerY >= 5.0 : this.playerZ < -12);
         if (active) {
           bossSnapshot = {
-            name: 'BIO-REACTOR OVERLORD',
+            name: this.getBossDisplayName(),
             hp: Math.max(0, Math.ceil(e.hp)),
             maxHp: e.maxHp,
             phase: e.bossPhase ?? 1,
@@ -5194,9 +5889,11 @@ export class NukeGameEngine {
     }
 
     const sector = SECTORS[this.sectorIdx] ?? SECTORS[0];
-    const objectiveText = !this.hasBlueKey
+    const needBothKeys = this.level.keyDoors && this.level.keyDoors.some((kd) => kd.keyColor === 'red');
+    const hasKeysForObjective = needBothKeys ? this.hasBlueKey && this.hasRedKey : this.hasBlueKey;
+    const objectiveText = !hasKeysForObjective
       ? this.level.objectiveNeedKey
-      : !this.doorUnlocked
+      : (this.sectorIdx === 2 && this.isBossAlive()) || !this.doorUnlocked
         ? this.level.objectiveNeedDoor
         : this.level.objectiveNeedNuke;
     this.onHudUpdate({
@@ -5230,7 +5927,9 @@ export class NukeGameEngine {
       ammo: { ...this.ammo },
       activePipeBombs: this.pipeBombs.length,
       hasBlueKey: this.hasBlueKey,
+      hasRedKey: this.hasRedKey,
       doorUnlocked: this.doorUnlocked,
+      redDoorUnlocked: this.redDoorUnlocked,
       enemiesRemaining: aliveEnemies,
       enemiesTotal: this.totalEnemiesInSector,
       secretsFound: this.secretsFound,
@@ -5239,6 +5938,7 @@ export class NukeGameEngine {
       kills: this.kills,
       shotsFired: this.shotsFired,
       shotsHit: this.shotsHit,
+      damageTaken: this.damageTaken,
       barrelsBlown: this.barrelsBlown,
       elapsedSeconds: Math.floor(this.elapsedSeconds),
       pointerLocked: this.input.pointerLocked,
@@ -5265,6 +5965,24 @@ export class NukeGameEngine {
       volume: this.volume,
       mouseSensitivity: this.mouseSensitivity,
       crosshairStyle: this.crosshairStyle,
+      settings: cloneSettings(this.settings),
+      deathCause: this.deathCause,
+      deathQuip: this.deathQuip,
+      completionQuip: this.completionQuip,
+      completionQuipGrade: this.completionQuipGrade,
+      isNewBestTime: this.isNewBestTime,
+      bestTimeSeconds: this.bestTimeSeconds,
+      previousBestTimeSeconds: this.previousBestTimeSeconds,
+      campaignStats: { ...this.campaignStats },
+      fps: Math.round(this.fpsSmoothed),
+      frameMs: Number(this.perfFrameMsAvg.toFixed(1)),
+      debugEnabled: this.debugEnabled,
+      debugMenuOpen: this.debugMenuOpen,
+      godMode: this.godMode,
+      speechSupported: RetroAudioEngine.isSpeechSupported(),
+      pointerLockSupported: this.input.pointerLockSupported,
+      pointerLockBlocked: this.pointerLockBlocked,
+      loadingSector: this.loadingSector,
       saveSlots: getSaveSlotSummaries(SECTORS.map((s) => s.title)),
       unlockedMaxSector: getUnlockedMaxSector(),
     });
@@ -5296,6 +6014,11 @@ export class NukeGameEngine {
     const rawDt = (now - this.lastTimestamp) / 1000;
     this.lastTimestamp = now;
     const dt = Math.min(Math.max(rawDt, 0.001), 0.05);
+
+    if (rawDt > 0.0005 && rawDt < 1.0) {
+      const instFps = 1 / rawDt;
+      this.fpsSmoothed = this.perfSampleCount === 0 ? instFps : this.fpsSmoothed * 0.9 + instFps * 0.1;
+    }
 
     this.update(dt);
     this.renderer.render(this.scene, this.camera);
@@ -5338,6 +6061,11 @@ export class NukeGameEngine {
     window.removeEventListener('resize', this.onResize);
     const dom = this.renderer.domElement;
     dom.removeEventListener('webglcontextlost', this.onContextLost);
+    dom.removeEventListener('webglcontextrestored', this.onContextRestored);
+    if (typeof window !== 'undefined') {
+      const win = window as unknown as { nukeDebug?: () => string };
+      if (win.nukeDebug) delete win.nukeDebug;
+    }
 
     this.clearDynamicEntities();
     disposeSharedProjectileAssets(this.projAssets);

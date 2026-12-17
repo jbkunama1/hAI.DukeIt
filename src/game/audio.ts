@@ -10,6 +10,124 @@ import { CustomAudioSlot, EnemyType } from './types';
 
 const THEME_MUSIC_URL = '/audio/heavy-caliber.m4a';
 
+interface SynthTrackSpec {
+  bpm: number;
+  bassType: OscillatorType;
+  bassFilterStart: number;
+  bassFilterEnd: number;
+  bassGain: number;
+  leadTypeA: OscillatorType;
+  leadTypeB: OscillatorType;
+  leadIntervalMult: number;
+  leadFilterFreq: number;
+  leadGain: number;
+  kickGain: number;
+  snareGain: number;
+  snareFreq: number;
+  hatAccentGain: number;
+  hatSoftGain: number;
+  extraKickMask: readonly number[];
+  bassRiff: readonly number[];
+  leadMelody: readonly number[];
+}
+
+// Pre-allocated per-sector procedural 90s SoundBlaster FM-rock tracks (zero runtime array allocation)
+const SYNTH_TRACKS: readonly SynthTrackSpec[] = [
+  // E1L1 — Hollywood Rooftops: 136 BPM driving E-minor 90s action rock
+  {
+    bpm: 136,
+    bassType: 'sawtooth',
+    bassFilterStart: 1380,
+    bassFilterEnd: 350,
+    bassGain: 0.34,
+    leadTypeA: 'sawtooth',
+    leadTypeB: 'square',
+    leadIntervalMult: 1.498,
+    leadFilterFreq: 1320,
+    leadGain: 0.2,
+    kickGain: 0.48,
+    snareGain: 0.28,
+    snareFreq: 2150,
+    hatAccentGain: 0.12,
+    hatSoftGain: 0.06,
+    extraKickMask: [14, 30],
+    bassRiff: [
+      82.41, 0, 82.41, 98.0, 110.0, 0, 98.0, 82.41,
+      82.41, 0, 123.47, 110.0, 98.0, 82.41, 87.31, 0,
+      82.41, 0, 82.41, 98.0, 110.0, 123.47, 130.81, 0,
+      146.83, 130.81, 123.47, 110.0, 98.0, 87.31, 82.41, 0,
+    ],
+    leadMelody: [
+      164.81, 0, 0, 196.0, 220.0, 0, 196.0, 0,
+      164.81, 0, 246.94, 220.0, 196.0, 0, 174.61, 0,
+      164.81, 0, 0, 196.0, 220.0, 0, 261.63, 0,
+      293.66, 0, 246.94, 0, 220.0, 196.0, 164.81, 0,
+    ],
+  },
+  // E1L2 — Red Light Metro: 142 BPM D-minor/Phrygian dark industrial subway groove
+  {
+    bpm: 142,
+    bassType: 'square',
+    bassFilterStart: 1120,
+    bassFilterEnd: 270,
+    bassGain: 0.36,
+    leadTypeA: 'sawtooth',
+    leadTypeB: 'sawtooth',
+    leadIntervalMult: 1.335,
+    leadFilterFreq: 1080,
+    leadGain: 0.21,
+    kickGain: 0.52,
+    snareGain: 0.3,
+    snareFreq: 1850,
+    hatAccentGain: 0.13,
+    hatSoftGain: 0.055,
+    extraKickMask: [6, 14, 22, 30],
+    bassRiff: [
+      73.42, 73.42, 0, 77.78, 73.42, 0, 98.0, 0,
+      73.42, 73.42, 110.0, 0, 87.31, 77.78, 73.42, 0,
+      73.42, 0, 87.31, 98.0, 110.0, 0, 116.54, 110.0,
+      98.0, 87.31, 77.78, 0, 98.0, 87.31, 73.42, 0,
+    ],
+    leadMelody: [
+      146.83, 0, 155.56, 0, 146.83, 0, 196.0, 0,
+      146.83, 0, 220.0, 0, 174.61, 155.56, 146.83, 0,
+      220.0, 0, 233.08, 0, 220.0, 196.0, 174.61, 0,
+      261.63, 0, 233.08, 220.0, 196.0, 174.61, 155.56, 0,
+    ],
+  },
+  // E1L3 — L.A. Memorial Stadium: 148 BPM F#-minor high-energy arena climax
+  {
+    bpm: 148,
+    bassType: 'sawtooth',
+    bassFilterStart: 1620,
+    bassFilterEnd: 410,
+    bassGain: 0.36,
+    leadTypeA: 'sawtooth',
+    leadTypeB: 'square',
+    leadIntervalMult: 1.498,
+    leadFilterFreq: 1680,
+    leadGain: 0.22,
+    kickGain: 0.54,
+    snareGain: 0.32,
+    snareFreq: 2450,
+    hatAccentGain: 0.15,
+    hatSoftGain: 0.07,
+    extraKickMask: [2, 10, 14, 18, 26, 30],
+    bassRiff: [
+      92.5, 0, 92.5, 110.0, 123.47, 0, 138.59, 123.47,
+      92.5, 0, 146.83, 138.59, 123.47, 110.0, 98.0, 0,
+      92.5, 92.5, 110.0, 0, 123.47, 138.59, 146.83, 0,
+      164.81, 146.83, 138.59, 123.47, 110.0, 123.47, 138.59, 0,
+    ],
+    leadMelody: [
+      185.0, 0, 220.0, 0, 246.94, 0, 277.18, 246.94,
+      185.0, 0, 293.66, 277.18, 246.94, 0, 220.0, 0,
+      277.18, 0, 329.63, 0, 369.99, 0, 329.63, 293.66,
+      369.99, 0, 329.63, 293.66, 277.18, 246.94, 220.0, 0,
+    ],
+  },
+];
+
 export class RetroAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
@@ -23,8 +141,13 @@ export class RetroAudioEngine {
 
   private muted = false;
   private musicEnabled = true;
+  private masterVolume = 0.92;
+  private musicVolume = 0.5;
+  private sfxVolume = 1.0;
+  private voiceEnabled = true;
   private musicTimer: number | null = null;
   private musicStep = 0;
+  private musicSectorIdx = 0;
   private musicActive = false;
   private rampageActive = false;
   private manualThemePlaying = false;
@@ -120,7 +243,7 @@ export class RetroAudioEngine {
       this.compressor.release.value = 0.16;
 
       this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = this.muted ? 0 : 0.92;
+      this.masterGain.gain.value = this.muted ? 0 : this.masterVolume;
       this.masterGain.connect(this.compressor);
       this.compressor.connect(this.ctx.destination);
 
@@ -131,11 +254,11 @@ export class RetroAudioEngine {
       this.underwaterFilter.connect(this.masterGain);
 
       this.sfxGain = this.ctx.createGain();
-      this.sfxGain.gain.value = 1.0;
+      this.sfxGain.gain.value = this.sfxVolume;
       this.sfxGain.connect(this.underwaterFilter);
 
       this.musicGain = this.ctx.createGain();
-      this.musicGain.gain.value = this.musicEnabled ? 0.5 : 0;
+      this.musicGain.gain.value = this.musicEnabled ? this.musicVolume : 0;
       this.musicGain.connect(this.underwaterFilter);
 
       this.noiseBuffer = this.createNoiseBuffer(this.ctx);
@@ -149,12 +272,79 @@ export class RetroAudioEngine {
     }
   }
 
+  public static isSpeechSupported(): boolean {
+    return typeof window !== 'undefined' && 'speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined';
+  }
+
+  public isSpeechSupported(): boolean {
+    return RetroAudioEngine.isSpeechSupported();
+  }
+
   public setMasterVolume(v: number): void {
+    this.masterVolume = Math.max(0, Math.min(1, v));
     if (this.masterGain && !this.muted) {
-      this.masterGain.gain.setValueAtTime(
-        Math.max(0, Math.min(1, v)),
+      this.masterGain.gain.setTargetAtTime(
+        this.masterVolume,
         this.ctx?.currentTime || 0,
+        0.02,
       );
+    }
+  }
+
+  public setMusicVolume(v: number): void {
+    this.musicVolume = Math.max(0, Math.min(1, v));
+    if (this.musicGain && this.ctx && this.musicEnabled) {
+      this.musicGain.gain.setTargetAtTime(this.musicVolume, this.ctx.currentTime, 0.03);
+    }
+  }
+
+  public setSfxVolume(v: number): void {
+    this.sfxVolume = Math.max(0, Math.min(1, v));
+    if (this.sfxGain && this.ctx) {
+      this.sfxGain.gain.setTargetAtTime(this.sfxVolume, this.ctx.currentTime, 0.02);
+    }
+  }
+
+  public setVoiceEnabled(enabled: boolean): void {
+    this.voiceEnabled = enabled;
+    if (!enabled && RetroAudioEngine.isSpeechSupported()) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  public applyAudioSettings(master: number, music: number, sfx: number, voice: boolean): void {
+    this.setMasterVolume(master);
+    this.setMusicVolume(music);
+    this.setSfxVolume(sfx);
+    this.setVoiceEnabled(voice);
+  }
+
+  public playSettingsPreview(kind: 'sfx' | 'music' | 'voice'): void {
+    this.unlock();
+    if (kind === 'sfx') {
+      this.playPistol();
+    } else if (kind === 'voice') {
+      this.speakOneLiner('Lock and load!', true);
+    } else if (kind === 'music' && this.ctx && this.musicGain) {
+      const now = this.ctx.currentTime;
+      const notes = [164.81, 196.0, 220.0];
+      notes.forEach((freq, i) => {
+        if (!this.ctx || !this.musicGain) return;
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(freq, now + i * 0.07);
+        g.gain.setValueAtTime(0.28, now + i * 0.07);
+        g.gain.exponentialRampToValueAtTime(0.001, now + i * 0.07 + 0.14);
+        osc.connect(g);
+        g.connect(this.musicGain);
+        osc.start(now + i * 0.07);
+        osc.stop(now + i * 0.07 + 0.15);
+      });
     }
   }
 
@@ -273,7 +463,7 @@ export class RetroAudioEngine {
   // ===========================================================================
   public setMuted(mute: boolean): void {
     this.muted = mute;
-    if (mute && typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    if (mute && RetroAudioEngine.isSpeechSupported()) {
       try {
         window.speechSynthesis.cancel();
       } catch {
@@ -284,7 +474,7 @@ export class RetroAudioEngine {
       this.unlock();
     }
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(mute ? 0 : 0.92, this.ctx.currentTime, 0.02);
+      this.masterGain.gain.setTargetAtTime(mute ? 0 : this.masterVolume, this.ctx.currentTime, 0.02);
     }
   }
 
@@ -298,7 +488,7 @@ export class RetroAudioEngine {
       this.unlock();
     }
     if (this.musicGain && this.ctx) {
-      this.musicGain.gain.setTargetAtTime(enabled ? 0.5 : 0, this.ctx.currentTime, 0.04);
+      this.musicGain.gain.setTargetAtTime(enabled ? this.musicVolume : 0, this.ctx.currentTime, 0.04);
     }
   }
 
@@ -307,23 +497,26 @@ export class RetroAudioEngine {
   }
 
   public speakOneLiner(text: string, force = false): void {
-    if (this.muted) return;
+    if (this.muted || !this.voiceEnabled) return;
     const now = performance.now();
     if (!force && now - this.lastVoiceTime < 2200) return;
     this.lastVoiceTime = now;
 
     // Play user's custom Duke voice clip if loaded!
-    if (this.playCustomSfx('oneliner', 1.0)) {
+    if (this.playCustomSfx('oneliner', 0.84)) {
       return;
     }
 
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    if (!RetroAudioEngine.isSpeechSupported()) return;
     try {
       window.speechSynthesis.cancel();
       const utter = new SpeechSynthesisUtterance(text);
       utter.pitch = 0.56;
       utter.rate = 1.04;
-      utter.volume = 0.85;
+      utter.volume = Math.max(
+        0.08,
+        Math.min(0.86, 0.72 * this.masterVolume * (0.35 + 0.65 * this.sfxVolume)),
+      );
       const voices = window.speechSynthesis.getVoices();
       const preferred = voices.find(
         (v) => /en/i.test(v.lang) && /male|david|daniel|mark|alex|google us english/i.test(v.name),
@@ -431,23 +624,27 @@ export class RetroAudioEngine {
     this.startSynthMusicLoop();
   }
 
+  public setMusicSector(sectorIndex: number): void {
+    const safe = Math.max(0, Math.min(SYNTH_TRACKS.length - 1, Math.floor(sectorIndex)));
+    if (this.musicSectorIdx === safe) return;
+    this.musicSectorIdx = safe;
+    this.musicStep = 0;
+    if (this.musicTimer !== null) {
+      this.stopSynthMusicTimer();
+      if (this.musicActive && !this.rampageActive && !this.manualThemePlaying) {
+        this.startSynthMusicLoop();
+      }
+    }
+  }
+
   private startSynthMusicLoop(): void {
     if (this.musicTimer !== null) return;
 
-    // 138 BPM 1996 SoundBlaster FM-metal driving theme
-    const stepMs = (60 / 138 / 4) * 1000;
-    const bassRiff = [
-      82.41, 0, 82.41, 98.0, 110.0, 0, 98.0, 82.41,
-      82.41, 0, 123.47, 110.0, 98.0, 82.41, 87.31, 0,
-      82.41, 0, 82.41, 98.0, 110.0, 123.47, 130.81, 0,
-      146.83, 130.81, 123.47, 110.0, 98.0, 87.31, 82.41, 0,
-    ];
-    const guitarChords = [
-      164.81, 0, 0, 196.0, 220.0, 0, 196.0, 0,
-      164.81, 0, 246.94, 220.0, 196.0, 0, 174.61, 0,
-      164.81, 0, 0, 196.0, 220.0, 0, 261.63, 0,
-      293.66, 0, 246.94, 0, 220.0, 196.0, 164.81, 0,
-    ];
+    const track = SYNTH_TRACKS[this.musicSectorIdx] ?? SYNTH_TRACKS[0];
+    const stepMs = (60 / track.bpm / 4) * 1000;
+    const bassRiff = track.bassRiff;
+    const leadMelody = track.leadMelody;
+    const extraKicks = track.extraKickMask;
 
     this.musicTimer = window.setInterval(() => {
       if (
@@ -462,18 +659,18 @@ export class RetroAudioEngine {
       const now = this.ctx.currentTime;
       const idx = this.musicStep % bassRiff.length;
       const bassFreq = bassRiff[idx];
-      const guitarFreq = guitarChords[idx];
+      const leadFreq = leadMelody[idx];
 
       if (bassFreq > 0) {
         const osc = this.ctx.createOscillator();
         const filter = this.ctx.createBiquadFilter();
         const gain = this.ctx.createGain();
-        osc.type = 'sawtooth';
+        osc.type = track.bassType;
         osc.frequency.setValueAtTime(bassFreq, now);
         filter.type = 'lowpass';
-        filter.frequency.setValueAtTime(1450, now);
-        filter.frequency.exponentialRampToValueAtTime(360, now + 0.11);
-        gain.gain.setValueAtTime(0.42, now);
+        filter.frequency.setValueAtTime(track.bassFilterStart, now);
+        filter.frequency.exponentialRampToValueAtTime(track.bassFilterEnd, now + 0.11);
+        gain.gain.setValueAtTime(track.bassGain, now);
         gain.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
         osc.connect(filter);
         filter.connect(gain);
@@ -482,24 +679,24 @@ export class RetroAudioEngine {
         osc.stop(now + 0.14);
       }
 
-      if (guitarFreq > 0 && this.distortionCurve) {
+      if (leadFreq > 0 && this.distortionCurve) {
         const osc1 = this.ctx.createOscillator();
         const osc2 = this.ctx.createOscillator();
         const shaper = this.ctx.createWaveShaper();
         const tone = this.ctx.createBiquadFilter();
         const gain = this.ctx.createGain();
 
-        osc1.type = 'sawtooth';
-        osc2.type = 'square';
-        osc1.frequency.setValueAtTime(guitarFreq, now);
-        osc2.frequency.setValueAtTime(guitarFreq * 1.498, now);
+        osc1.type = track.leadTypeA;
+        osc2.type = track.leadTypeB;
+        osc1.frequency.setValueAtTime(leadFreq, now);
+        osc2.frequency.setValueAtTime(leadFreq * track.leadIntervalMult, now);
 
         shaper.curve = this.distortionCurve;
         tone.type = 'bandpass';
-        tone.frequency.setValueAtTime(1320, now);
+        tone.frequency.setValueAtTime(track.leadFilterFreq, now);
         tone.Q.value = 0.85;
 
-        gain.gain.setValueAtTime(0.24, now);
+        gain.gain.setValueAtTime(track.leadGain, now);
         gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
 
         osc1.connect(shaper);
@@ -514,13 +711,20 @@ export class RetroAudioEngine {
         osc2.stop(now + 0.17);
       }
 
-      if (idx % 4 === 0 || idx === 14 || idx === 30) {
+      let isExtraKick = false;
+      for (let k = 0; k < extraKicks.length; k++) {
+        if (extraKicks[k] === idx) {
+          isExtraKick = true;
+          break;
+        }
+      }
+      if (idx % 4 === 0 || isExtraKick) {
         const kOsc = this.ctx.createOscillator();
         const kGain = this.ctx.createGain();
         kOsc.type = 'sine';
         kOsc.frequency.setValueAtTime(155, now);
         kOsc.frequency.exponentialRampToValueAtTime(46, now + 0.085);
-        kGain.gain.setValueAtTime(0.62, now);
+        kGain.gain.setValueAtTime(idx % 4 === 0 ? track.kickGain : track.kickGain * 0.78, now);
         kGain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
         kOsc.connect(kGain);
         kGain.connect(this.musicGain);
@@ -533,9 +737,9 @@ export class RetroAudioEngine {
         src.buffer = this.noiseBuffer;
         const bp = this.ctx.createBiquadFilter();
         bp.type = 'bandpass';
-        bp.frequency.value = 2200;
+        bp.frequency.value = track.snareFreq;
         const g = this.ctx.createGain();
-        g.gain.setValueAtTime(0.36, now);
+        g.gain.setValueAtTime(track.snareGain, now);
         g.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
         src.connect(bp);
         bp.connect(g);
@@ -544,14 +748,17 @@ export class RetroAudioEngine {
         src.stop(now + 0.11);
       }
 
-      if (idx % 2 === 0 && this.noiseBuffer) {
+      if ((idx % 2 === 0 || this.musicSectorIdx === 2) && this.noiseBuffer) {
         const hSrc = this.ctx.createBufferSource();
         hSrc.buffer = this.noiseBuffer;
         const hp = this.ctx.createBiquadFilter();
         hp.type = 'highpass';
         hp.frequency.value = 6800;
         const hg = this.ctx.createGain();
-        hg.gain.setValueAtTime(idx % 4 === 2 ? 0.16 : 0.08, now);
+        hg.gain.setValueAtTime(
+          idx % 4 === 2 ? track.hatAccentGain : track.hatSoftGain,
+          now,
+        );
         hg.gain.exponentialRampToValueAtTime(0.001, now + 0.04);
         hSrc.connect(hp);
         hp.connect(hg);
@@ -675,7 +882,7 @@ export class RetroAudioEngine {
     lp.frequency.setValueAtTime(3400, now);
     lp.frequency.exponentialRampToValueAtTime(420, now + 0.3);
     const ng = this.ctx.createGain();
-    ng.gain.setValueAtTime(1.0, now);
+    ng.gain.setValueAtTime(0.84, now);
     ng.gain.exponentialRampToValueAtTime(0.001, now + 0.32);
     src.connect(lp);
     lp.connect(ng);
@@ -688,7 +895,7 @@ export class RetroAudioEngine {
     osc.type = 'sine';
     osc.frequency.setValueAtTime(180, now);
     osc.frequency.exponentialRampToValueAtTime(42, now + 0.2);
-    og.gain.setValueAtTime(0.95, now);
+    og.gain.setValueAtTime(0.8, now);
     og.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
     osc.connect(og);
     og.connect(this.sfxGain);
@@ -1129,7 +1336,7 @@ export class RetroAudioEngine {
     lp.frequency.setValueAtTime(1350, now);
     lp.frequency.exponentialRampToValueAtTime(110, now + 0.68);
     const ng = this.ctx.createGain();
-    ng.gain.setValueAtTime(Math.min(1.0, 1.0 * intensity), now);
+    ng.gain.setValueAtTime(Math.min(0.86, 0.82 * intensity), now);
     ng.gain.exponentialRampToValueAtTime(0.001, now + 0.72);
     src.connect(lp);
     lp.connect(ng);
@@ -1142,7 +1349,7 @@ export class RetroAudioEngine {
     sub.type = 'sine';
     sub.frequency.setValueAtTime(135, now);
     sub.frequency.exponentialRampToValueAtTime(28, now + 0.52);
-    sg.gain.setValueAtTime(Math.min(1.0, 0.95 * intensity), now);
+    sg.gain.setValueAtTime(Math.min(0.82, 0.76 * intensity), now);
     sg.gain.exponentialRampToValueAtTime(0.001, now + 0.56);
     sub.connect(sg);
     sg.connect(this.sfxGain);
@@ -1510,7 +1717,7 @@ export class RetroAudioEngine {
    */
   public playEnemyVocal(type: EnemyType, event: 'alert' | 'hurt' | 'death'): void {
     this.unlock();
-    if (this.playCustomSfx(type, event === 'death' ? 0.95 : 0.72)) return;
+    if (this.playCustomSfx(type, event === 'death' ? 0.8 : 0.62)) return;
     if (!this.ctx || !this.sfxGain) return;
     const now = this.ctx.currentTime;
 
@@ -1549,7 +1756,7 @@ export class RetroAudioEngine {
       bp.frequency.setValueAtTime(event === 'death' ? 1050 : 540, now);
       bp.Q.value = 2.6;
 
-      g.gain.setValueAtTime(event === 'death' ? 0.62 : 0.48, now);
+      g.gain.setValueAtTime(event === 'death' ? 0.48 : 0.36, now);
       g.gain.exponentialRampToValueAtTime(0.001, now + dur);
 
       osc.connect(bp);
@@ -1582,7 +1789,7 @@ export class RetroAudioEngine {
       mod.connect(modGain);
       modGain.connect(osc.frequency);
 
-      g.gain.setValueAtTime(event === 'death' ? 0.48 : 0.34, now);
+      g.gain.setValueAtTime(event === 'death' ? 0.44 : 0.32, now);
       g.gain.exponentialRampToValueAtTime(0.001, now + dur);
 
       osc.connect(g);
@@ -1614,7 +1821,7 @@ export class RetroAudioEngine {
       lp.type = 'lowpass';
       lp.frequency.value = 680;
 
-      g.gain.setValueAtTime(event === 'death' ? 0.58 : 0.38, now);
+      g.gain.setValueAtTime(event === 'death' ? 0.48 : 0.34, now);
       g.gain.exponentialRampToValueAtTime(0.001, now + dur);
 
       osc.connect(lp);
@@ -1650,7 +1857,7 @@ export class RetroAudioEngine {
       bp.frequency.setValueAtTime(1200, now);
       bp.Q.value = 2.4;
 
-      g.gain.setValueAtTime(event === 'death' ? 0.62 : 0.42, now);
+      g.gain.setValueAtTime(event === 'death' ? 0.48 : 0.34, now);
       g.gain.exponentialRampToValueAtTime(0.001, now + dur);
 
       osc.connect(bp);
@@ -1685,7 +1892,7 @@ export class RetroAudioEngine {
       hp.type = 'highpass';
       hp.frequency.setValueAtTime(320, now);
 
-      g.gain.setValueAtTime(event === 'death' ? 0.58 : 0.38, now);
+      g.gain.setValueAtTime(event === 'death' ? 0.46 : 0.32, now);
       g.gain.exponentialRampToValueAtTime(0.001, now + dur);
 
       osc.connect(hp);
@@ -1714,7 +1921,7 @@ export class RetroAudioEngine {
         osc.frequency.exponentialRampToValueAtTime(1320, now + dur);
       }
 
-      g.gain.setValueAtTime(event === 'death' ? 0.52 : 0.28, now);
+      g.gain.setValueAtTime(event === 'death' ? 0.44 : 0.26, now);
       g.gain.exponentialRampToValueAtTime(0.001, now + dur);
 
       osc.connect(g);
@@ -1725,7 +1932,7 @@ export class RetroAudioEngine {
     }
 
     if (type === 'boss') {
-      // Bio-Reactor Overlord: apocalyptic tectonic roar & sub-bass earthquake
+      // Overlord: apocalyptic tectonic roar & sub-bass earthquake
       const osc1 = this.ctx.createOscillator();
       const osc2 = this.ctx.createOscillator();
       const lp = this.ctx.createBiquadFilter();
@@ -1744,7 +1951,7 @@ export class RetroAudioEngine {
       lp.frequency.setValueAtTime(850, now);
       lp.frequency.exponentialRampToValueAtTime(180, now + dur);
 
-      g.gain.setValueAtTime(event === 'death' ? 0.85 : 0.65, now);
+      g.gain.setValueAtTime(event === 'death' ? 0.68 : 0.52, now);
       g.gain.exponentialRampToValueAtTime(0.001, now + dur);
 
       osc1.connect(lp);
@@ -1845,7 +2052,7 @@ export class RetroAudioEngine {
     lp.frequency.setValueAtTime(320, now);
     lp.frequency.exponentialRampToValueAtTime(50, now + 0.6);
 
-    g.gain.setValueAtTime(0.78, now);
+    g.gain.setValueAtTime(0.58, now);
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.65);
 
     osc.connect(lp);
@@ -1982,6 +2189,23 @@ export class RetroAudioEngine {
     g.connect(this.sfxGain);
     osc.start(now);
     osc.stop(now + 0.06);
+  }
+
+  public playTallyTick(final = false): void {
+    this.unlock();
+    if (!this.ctx || !this.sfxGain) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = final ? 'triangle' : 'square';
+    osc.frequency.setValueAtTime(final ? 780 : 520, now);
+    osc.frequency.exponentialRampToValueAtTime(final ? 1140 : 420, now + (final ? 0.08 : 0.025));
+    g.gain.setValueAtTime(final ? 0.14 : 0.065, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + (final ? 0.095 : 0.03));
+    osc.connect(g);
+    g.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + (final ? 0.1 : 0.035));
   }
 
   public playNightVisionToggle(active: boolean): void {

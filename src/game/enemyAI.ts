@@ -87,6 +87,8 @@ export interface EnemyEntity {
   summonCooldown?: number;
   bossPhase?: 1 | 2 | 3;
   bossSpecialCooldown?: number;
+  bossVariant?: 'reactor' | 'stadium';
+  floodStunTimer?: number;
   warningTimer?: number;
   facingYaw: number;
   spriteDirBin: number;
@@ -120,7 +122,7 @@ export interface EnemyAIContext {
     height: number,
   ) => [number, number];
   getFloorHeightAt: (x: number, z: number, currentFootY: number) => number;
-  damagePlayer: (amount: number, sourceX?: number, sourceZ?: number, heavyBonus?: number) => void;
+  damagePlayer: (amount: number, sourceX?: number, sourceZ?: number, heavyBonus?: number, cause?: string) => void;
   shatterFrozenEnemy: (enemy: EnemyEntity) => void;
   flashEnemyMuzzle: (x: number, y: number, z: number, colorHex: number) => void;
   spawnParticles: (x: number, y: number, z: number, colorHex: number, count: number, speed: number) => void;
@@ -142,6 +144,7 @@ export interface EnemyAIContext {
   ) => void;
   spawnShockwave?: (x: number, y: number, z: number, maxRadius: number) => void;
   showToast?: (msg: string) => void;
+  areFloodlightsActive?: () => boolean;
 }
 
 const _vecA = new THREE.Vector3();
@@ -1022,10 +1025,11 @@ function fireEnemyAttack(
       return;
     }
 
-    // Spread barrage of glowing Bio-Reactor Plasma orbs!
-    const speed = phase === 3 ? 34 : phase === 2 ? 29 : 25;
+    // Spread barrage of glowing Bio-Reactor / Stadium Overlord Plasma orbs!
+    const floodsOn = e.bossVariant === 'stadium' ? (ctx.areFloodlightsActive?.() ?? false) : true;
+    const speed = (phase === 3 ? 34 : phase === 2 ? 29 : 25) * (e.bossVariant === 'stadium' && !floodsOn ? 0.88 : 1);
     const count: number = phase === 3 ? 3 : phase === 2 ? 6 : 5;
-    const spreadArc = phase === 3 ? 0.24 : 0.46;
+    const spreadArc = (phase === 3 ? 0.24 : 0.46) + (e.bossVariant === 'stadium' && !floodsOn ? 0.12 : 0);
     const aim = computeLeadAim(
       e,
       originY,
@@ -1356,6 +1360,20 @@ export function updateEnemiesAI(ctx: EnemyAIContext, dt: number): void {
 
     // Boss phase progression & special abilities (Phase 2 shockwave/drones, Phase 3 berserker)
     if (e.type === 'boss') {
+      const isStadium = e.bossVariant === 'stadium';
+      const bossLabel = isStadium ? 'STADIUM OVERLORD' : 'BIO-OVERLORD';
+      const floodsOn = isStadium ? (ctx.areFloodlightsActive?.() ?? false) : false;
+
+      if ((e.floodStunTimer ?? 0) > 0) {
+        e.floodStunTimer = Math.max(0, (e.floodStunTimer ?? 0) - dt);
+        e.vx *= 0.72;
+        e.vz *= 0.72;
+        e.attackCooldown = Math.max(e.attackCooldown, 0.35);
+        if (Math.random() < dt * 12) {
+          ctx.spawnParticles(e.x, e.y + 2.2, e.z, 0x38bdf8, 2, 5.5);
+        }
+      }
+
       const hpRatio = e.hp / Math.max(1, e.maxHp);
       const nextPhase: 1 | 2 | 3 = hpRatio <= 0.2 ? 3 : hpRatio <= 0.5 ? 2 : 1;
       if ((e.bossPhase ?? 1) !== nextPhase) {
@@ -1365,27 +1383,38 @@ export function updateEnemiesAI(ctx: EnemyAIContext, dt: number): void {
           e.speed = baseStats.speed * 1.3;
           ctx.spawnShockwave?.(e.x, e.y + 0.25, e.z, 9.5);
           ctx.audio.playBossShockwave();
-          ctx.showToast?.('BIO-OVERLORD PHASE 2: SHOCKWAVE & DRONES!');
+          ctx.showToast?.(
+            isStadium
+              ? 'STADIUM OVERLORD PHASE 2: GRID SURGE & DRONES!'
+              : 'BIO-OVERLORD PHASE 2: SHOCKWAVE & DRONES!',
+          );
         } else if (nextPhase === 3) {
           e.speed = baseStats.speed * 1.75;
           ctx.spawnShockwave?.(e.x, e.y + 0.25, e.z, 11.0);
           ctx.audio.playBossShockwave();
-          ctx.showToast?.('BIO-OVERLORD BERSERK MODE!');
+          ctx.showToast?.(`${bossLabel} BERSERK MODE!`);
         }
       }
 
-      if (e.state !== 'idle' && (e.bossPhase ?? 1) >= 2) {
-        e.bossSpecialCooldown = Math.max(0, (e.bossSpecialCooldown ?? 4.0) - dt);
+      if (e.state !== 'idle' && (e.bossPhase ?? 1) >= 2 && (e.floodStunTimer ?? 0) <= 0) {
+        const specialRate = isStadium && floodsOn ? 1.25 : 1.0;
+        e.bossSpecialCooldown = Math.max(0, (e.bossSpecialCooldown ?? 4.0) - dt * specialRate);
         if (e.bossSpecialCooldown <= 0) {
           e.bossSpecialCooldown = e.bossPhase === 3 ? 7.5 : 11.0;
           // Seismic Shockwave AoE
           ctx.audio.playBossShockwave();
           ctx.spawnShockwave?.(e.x, e.y + 0.2, e.z, 9.2);
-          ctx.spawnParticles(e.x, e.y + 0.4, e.z, 0x34d399, 16, 8.5);
+          ctx.spawnParticles(e.x, e.y + 0.4, e.z, isStadium ? 0xfbbf24 : 0x34d399, 16, 8.5);
           const pDist = Math.hypot(ctx.playerX - e.x, ctx.playerZ - e.z);
           if (pDist < 9.0 && Math.abs(ctx.playerY - e.y) < 2.2) {
             const shockDmg = Math.round(22 * diff.enemyDmgMult * (1 - pDist / 11));
-            ctx.damagePlayer(Math.max(6, shockDmg), e.x, e.z, 0.55);
+            ctx.damagePlayer(
+              Math.max(6, shockDmg),
+              e.x,
+              e.z,
+              0.55,
+              isStadium ? 'Stadium Overlord Grid Shockwave' : 'Bio-Reactor Overlord Shockwave',
+            );
           }
           // Summon up to 2 Sentry Drones in Phase 2
           if (e.bossPhase === 2 && ctx.spawnEnemy) {
@@ -1408,7 +1437,13 @@ export function updateEnemiesAI(ctx: EnemyAIContext, dt: number): void {
         } else if (useDecoy) {
           ctx.spawnParticles(targetX, targetY + 1.1, targetZ, 0x22d3ee, 8, 5.0);
         } else {
-          ctx.damagePlayer(meleeDmg, e.x, e.z, 0.65);
+          ctx.damagePlayer(
+            meleeDmg,
+            e.x,
+            e.z,
+            0.65,
+            isStadium ? 'Stadium Overlord Slam' : 'Bio-Reactor Overlord Slam',
+          );
         }
         ctx.audio.playEnemyVocal('boss', 'alert');
         e.attackCooldown = e.bossPhase === 3 ? 0.75 : 1.25;
@@ -1449,7 +1484,7 @@ export function updateEnemiesAI(ctx: EnemyAIContext, dt: number): void {
       } else if (useDecoy) {
         ctx.spawnParticles(targetX, targetY + 1.1, targetZ, 0x22d3ee, 6, 4.0);
       } else {
-        ctx.damagePlayer(Math.round(16 * meleeMult), e.x, e.z, 0.28);
+        ctx.damagePlayer(Math.round(16 * meleeMult), e.x, e.z, 0.28, 'Octabrain Psychic Bite');
       }
       ctx.audio.playEnemyVocal('octabrain', 'alert');
       e.attackCooldown = 1.1;

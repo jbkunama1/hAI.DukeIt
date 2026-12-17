@@ -1391,7 +1391,7 @@ export function buildMetroBioLevel(textures: ProceduralTextureSet): LevelData {
     { type: 'rockets', x: 16.5, y: 0, z: 7.5 },
     { type: 'medkit', x: 12.2, y: 0, z: -10.5 },
     { type: 'atomic', x: -8.5, y: 2.6, z: -33.8 },
-    { type: 'rockets', x: 7.5, y: 2.6, z: -33.8 },
+    { type: 'shells', x: 7.5, y: 2.6, z: -33.8 },
 
     // Bio-Reactor Boss Arena sustain & heavy ammo pickups
     { type: 'medkit', x: -10.2, y: 0, z: -29.5 },
@@ -1416,13 +1416,11 @@ export function buildMetroBioLevel(textures: ProceduralTextureSet): LevelData {
     // SECRET #3 STASH — Cracked High-Voltage Armory (Collectible Weapon: Dual Devastator!)
     { type: 'weapon_devastator', x: 20.5, y: 0, z: 24.5 },
     { type: 'devastator_ammo', x: 18.2, y: 0, z: 23.5 },
-    { type: 'atomic', x: 22.8, y: 0, z: 23.5 },
 
     // SECRET #4 STASH — Foundry Demolition Locker (Collectible Weapon: Pipe Bombs!)
     { type: 'weapon_pipebomb', x: -3.0, y: 0, z: 24.5 },
     { type: 'pipebomb_ammo', x: -5.0, y: 0, z: 23.4 },
     { type: 'medkit', x: -1.0, y: 0, z: 23.4 },
-    { type: 'armor', x: -3.0, y: 0, z: 26.0 },
 
     // Sprint 3A Special Weapons in Level 2
     { type: 'weapon_shrinker', x: 20.0, y: 0, z: -20.5 },

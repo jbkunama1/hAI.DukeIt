@@ -1,4 +1,4 @@
-export type InteractivePropKind = 'light' | 'cola' | 'camera' | 'mirror' | 'water';
+export type InteractivePropKind = 'light' | 'cola' | 'camera' | 'mirror' | 'water' | 'stadium';
 
 export type QuipCategory =
   | 'kill'
@@ -26,7 +26,13 @@ export type QuipCategory =
   | 'boss_kill'
   | 'drowning'
   | 'save'
-  | 'load';
+  | 'load'
+  | 'stats_good'
+  | 'stats_bad'
+  | 'player_death'
+  | 'stadium_enter'
+  | 'interact_stadium'
+  | 'boss_pre';
 
 // Original hero quotes preserved verbatim from engine.ts & interactables.ts
 export const KILL_QUIPS: readonly string[] = [
@@ -53,7 +59,7 @@ export const SECRET_QUIPS: readonly string[] = [
 
 export const ORIGINAL_PICKUP_WEAPON_QUIPS: readonly string[] = [
   'Blow it out your ass!',
-  'Ice to see you!',
+  'New hardware. Time to break it in.',
   'Groovy! Come get some!',
 ];
 
@@ -63,7 +69,7 @@ export const ORIGINAL_ENTER_LEVEL_QUIPS: readonly string[] = [
 ];
 
 export const ORIGINAL_EXIT_LEVEL_QUIPS: readonly string[] = [
-  'Hail to the king, baby.',
+  'Your city just got saved. You are welcome.',
 ];
 
 export const ORIGINAL_BIG_KILL_QUIPS: readonly string[] = [
@@ -279,15 +285,70 @@ export const QUIP_BANK: Record<QuipCategory, readonly string[]> = {
     'Game saved. Smart move.',
     'Locked in. Good luck erasing this.',
     'Progress secured. Let them come.',
-    'Checkpoint locked.',
+    'Checkpoint locked and loaded.',
     'Saved. History is safe with me.',
+    'Tactical backup complete. Back to business.',
+    'On the record. Now where was I?',
   ],
   load: [
     'Back from the dead.',
-    'Let us try that again.',
+    "Let's try that again.",
     'Rewinding time, baby.',
     'Reloading reality.',
     'Mission state restored.',
+    'Round two. This time I brought extra lead.',
+    'Deja vu with heavier firepower.',
+  ],
+  stats_good: [
+    'Clean sweep. Somebody frame that scoreboard.',
+    'Peak performance. Aliens never stood a chance.',
+    "Now that's how you clear a city block!",
+    'Fast, lethal, and barely a scratch.',
+    'Give the projectionist a raise — five-star carnage.',
+    'Record-breaking mayhem. Who wants an encore?',
+  ],
+  stats_bad: [
+    'Sloppy work, but a win is a win.',
+    'Left a few stragglers behind. Next time, no survivors.',
+    'Took a beating, still standing. Mostly.',
+    'Note to self: aim for the monsters, not the scenery.',
+    'Missed half the secret stashes. Better check the vents next run.',
+    'Not my prettiest performance, still got the job done.',
+  ],
+  player_death: [
+    'Okay… that one definitely voided my warranty.',
+    'Note to self: duck faster next time.',
+    'They got lucky. Very, very lucky.',
+    'Wait till I reload… somebody is paying for this.',
+    'Lights out in Hollywood. Do not touch my shades.',
+    'I was only resting my eyes. Hit quickload!',
+    'Too much lead, not enough bubblegum.',
+    'Even the king takes a knee sometimes. Reload!',
+    'Tell my tailor to patch the kevlar.',
+  ],
+  stadium_enter: [
+    'L.A. Memorial Stadium. Perfect venue for a massacre.',
+    'I parked in the VIP zone. They better not tow my cruiser.',
+    'Floodlights are dark. Time to flip the switch.',
+    'Ah, grass and alien blood. Smells like victory.',
+    "Let's see if these monsters can play football.",
+    "Big arena, bigger explosions. Let's rock!",
+  ],
+  interact_stadium: [
+    'Hotdogs, cold soda, and plasma fire. Great combo.',
+    'Scoreboard says visitors 0, home team 999.',
+    'Target practice? Piece of cake.',
+    'Press box open. Time to give them a headline.',
+    'Locker room smells like sweat and plasma.',
+    'Turnstiles unlocked. Admission is free for alien scum.',
+  ],
+  boss_pre: [
+    'End of the line, ugly. The championship game starts now!',
+    'Roof is clear, time to drop the hammer.',
+    'You want the crown? Come and take it.',
+    'This stadium is officially closed for renovations.',
+    'Last chance to surrender, freak.',
+    'Hail to the stadium king, baby!',
   ],
 };
 
@@ -297,6 +358,7 @@ export const PROP_KIND_TO_QUIP: Record<InteractivePropKind, QuipCategory> = {
   camera: 'interact_camera',
   mirror: 'interact_mirror',
   water: 'interact_water',
+  stadium: 'interact_stadium',
 };
 
 export interface QuipTriggerOptions {
@@ -309,8 +371,9 @@ export interface QuipTriggerOptions {
 
 export class HeroQuipSystem {
   private readonly cooldownMs: number;
-  private readonly historyLimit = 3;
+  private readonly historyLimit = 5;
   private recentHistory: string[] = [];
+  private lastLine: string | null = null;
   private lastTriggerMs = -Infinity;
   private readonly onToast: (msg: string) => void;
   private readonly onSpeak: (text: string, force: boolean) => void;
@@ -329,6 +392,7 @@ export class HeroQuipSystem {
     this.lastTriggerMs = -Infinity;
     if (clearHistory) {
       this.recentHistory = [];
+      this.lastLine = null;
     }
   }
 
@@ -341,13 +405,16 @@ export class HeroQuipSystem {
 
   public pick(category: QuipCategory, preferredLine?: string): string {
     const pool = QUIP_BANK[category];
-    if (preferredLine && !this.recentHistory.includes(preferredLine)) {
+    if (preferredLine && preferredLine !== this.lastLine && !this.recentHistory.includes(preferredLine)) {
       this.record(preferredLine);
       return preferredLine;
     }
 
-    const eligible = pool.filter((line) => !this.recentHistory.includes(line));
-    const candidates = eligible.length > 0 ? eligible : pool;
+    const eligible = pool.filter(
+      (line) => line !== this.lastLine && !this.recentHistory.includes(line),
+    );
+    const nonRepeating = eligible.length > 0 ? eligible : pool.filter((line) => line !== this.lastLine);
+    const candidates = nonRepeating.length > 0 ? nonRepeating : pool;
     const chosen = candidates[Math.floor(Math.random() * candidates.length)];
     this.record(chosen);
     return chosen;
@@ -374,6 +441,7 @@ export class HeroQuipSystem {
   }
 
   private record(line: string): void {
+    this.lastLine = line;
     this.recentHistory.push(line);
     if (this.recentHistory.length > this.historyLimit) {
       this.recentHistory.shift();

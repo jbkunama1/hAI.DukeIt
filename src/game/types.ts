@@ -1,3 +1,5 @@
+import type { CrosshairStyle, GameSettings } from './settings';
+
 export type GamePhase =
   | 'title'
   | 'playing'
@@ -6,7 +8,8 @@ export type GamePhase =
   | 'gameover'
   | 'victory'
   | 'save_load'
-  | 'settings';
+  | 'settings'
+  | 'credits';
 
 export type Difficulty = 'pieceOfCake' | 'letsRock' | 'comeGetSome';
 
@@ -74,7 +77,8 @@ export type PickupType =
   | 'item_nightvision'
   | 'item_jetpack'
   | 'item_scuba'
-  | 'blue_key';
+  | 'blue_key'
+  | 'red_key';
 
 export type InventoryItemId = 'medkit' | 'holo_decoy' | 'night_vision' | 'jetpack' | 'scuba';
 
@@ -330,12 +334,30 @@ export interface AutomapWaterMarker {
   label: string;
 }
 
+export interface AutomapKeyDoorMarker {
+  id: string;
+  color: 'blue' | 'red';
+  label: string;
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+  unlocked: boolean;
+}
+
+export interface AutomapKeyMarker {
+  color: 'blue' | 'red';
+  x: number;
+  z: number;
+  collected: boolean;
+}
+
 export interface AutomapSnapshot {
   bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
   playerX: number;
   playerZ: number;
   playerYaw: number;
-  door: { minX: number; maxX: number; minZ: number; maxZ: number; unlocked: boolean };
+  door: { minX: number; maxX: number; minZ: number; maxZ: number; unlocked: boolean; keyColor?: 'blue' | 'red' };
   nukeSwitch: { x: number; z: number };
   walls: AutomapRect[];
   discoveredSecrets: Array<{
@@ -348,6 +370,10 @@ export interface AutomapSnapshot {
   elevators?: AutomapElevatorMarker[];
   train?: AutomapTrainMarker | null;
   waterZones?: AutomapWaterMarker[];
+  keyDoors?: AutomapKeyDoorMarker[];
+  keyMarkers?: AutomapKeyMarker[];
+  hasBlueKey?: boolean;
+  hasRedKey?: boolean;
   enemies?: AutomapEnemyMarker[];
   enemyScanRemaining?: number;
 }
@@ -358,6 +384,19 @@ export interface BossHudSnapshot {
   hp: number;
   maxHp: number;
   phase: 1 | 2 | 3;
+}
+
+export interface CampaignStatsSnapshot {
+  kills: number;
+  enemiesTotal: number;
+  secretsFound: number;
+  secretsTotal: number;
+  shotsFired: number;
+  shotsHit: number;
+  damageTaken: number;
+  barrelsBlown: number;
+  elapsedSeconds: number;
+  score: number;
 }
 
 export interface HudSnapshot {
@@ -391,7 +430,9 @@ export interface HudSnapshot {
   ammo: Record<WeaponId, number>;
   activePipeBombs: number;
   hasBlueKey: boolean;
+  hasRedKey: boolean;
   doorUnlocked: boolean;
+  redDoorUnlocked: boolean;
   enemiesRemaining: number;
   enemiesTotal: number;
   secretsFound: number;
@@ -400,6 +441,7 @@ export interface HudSnapshot {
   kills: number;
   shotsFired: number;
   shotsHit: number;
+  damageTaken: number;
   barrelsBlown: number;
   elapsedSeconds: number;
   pointerLocked: boolean;
@@ -423,7 +465,25 @@ export interface HudSnapshot {
   boss?: BossHudSnapshot | null;
   volume: number;
   mouseSensitivity: number;
-  crosshairStyle: 'classic' | 'dot' | 'cross';
+  crosshairStyle: CrosshairStyle;
+  settings: GameSettings;
+  deathCause: string | null;
+  deathQuip: string | null;
+  completionQuip: string | null;
+  completionQuipGrade: 'good' | 'bad' | null;
+  isNewBestTime: boolean;
+  bestTimeSeconds: number | null;
+  previousBestTimeSeconds: number | null;
+  campaignStats: CampaignStatsSnapshot;
+  fps: number;
+  frameMs: number;
+  debugEnabled: boolean;
+  debugMenuOpen: boolean;
+  godMode: boolean;
+  speechSupported: boolean;
+  pointerLockSupported: boolean;
+  pointerLockBlocked: boolean;
+  loadingSector: boolean;
   saveSlots: Array<{
     slotId: number | 'quick' | 'auto';
     exists: boolean;
