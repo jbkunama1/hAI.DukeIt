@@ -33,8 +33,11 @@ export default defineConfig(() => {
         '@': path.resolve(import.meta.dirname, '.'),
       },
     },
+    base: './',
     build: {
-      chunkSizeWarningLimit: 750,
+      sourcemap: false,
+      minify: true,
+      chunkSizeWarningLimit: 800,
       rolldownOptions: {
         output: {
           codeSplitting: {

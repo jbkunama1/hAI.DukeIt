@@ -1,0 +1,16 @@
+{
+  "name": "NUKE EM 3D",
+  "short_name": "NukeEm3D",
+  "description": "Authentic 1996 3D Action Shooter in the Browser",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#090b10",
+  "theme_color": "#f59e0b",
+  "icons": [
+    {
+      "src": "favicon.ico",
+      "sizes": "64x64 32x32 24x24 16x16",
+      "type": "image/x-icon"
+    }
+  ]
+}

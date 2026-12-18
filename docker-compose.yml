@@ -1,0 +1,14 @@
+version: '3.8'
+
+services:
+  nuke-em-3d:
+    build: .
+    container_name: nuke-em-3d
+    restart: unless-stopped
+    ports:
+      - "3000:80"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
