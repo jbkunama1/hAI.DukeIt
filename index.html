@@ -21,15 +21,6 @@
   <body class="bg-[#090b10] text-zinc-100 overflow-hidden select-none">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
-    <script>
-      if ('serviceWorker' in navigator) {
-        window.addEventListener('load', () => {
-          navigator.serviceWorker.register('./sw.js').catch((err) => {
-            console.warn('SW registration failed:', err);
-          });
-        });
-      }
-    </script>
   </body>
 </html>
 

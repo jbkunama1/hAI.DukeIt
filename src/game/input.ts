@@ -30,6 +30,11 @@ export interface InputHost {
   quickSave: () => void;
   quickLoad: () => void;
   toggleDebugMenu: () => void;
+  isMultiplayerActive?: () => boolean;
+  isChatOpen?: () => boolean;
+  onScoreboardHold?: (held: boolean) => void;
+  onOpenChat?: () => void;
+  onDetonatePipeBombs?: () => void;
 }
 
 export class GameInputController {
@@ -129,8 +134,20 @@ export class GameInputController {
       return;
     }
 
+    const activeEl = document.activeElement as HTMLElement | null;
+    if (
+      activeEl &&
+      (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA' || activeEl.tagName === 'SELECT')
+    ) {
+      if (e.code === 'Escape') {
+        activeEl.blur();
+      }
+      return;
+    }
+
     const phase = this.host.getPhase();
     const b = this.bindings;
+    const isMp = this.host.isMultiplayerActive?.() ?? false;
 
     if (e.code === 'F10' && !e.repeat) {
       e.preventDefault();
@@ -149,12 +166,9 @@ export class GameInputController {
 
     if (phase === 'title') {
       if (e.code === 'Enter' || e.code === 'Space') {
-        const activeEl = document.activeElement as HTMLElement | null;
         if (
           activeEl &&
           (activeEl.tagName === 'BUTTON' ||
-            activeEl.tagName === 'INPUT' ||
-            activeEl.tagName === 'SELECT' ||
             activeEl.tagName === 'A' ||
             activeEl.getAttribute('role') === 'button')
         ) {
@@ -225,6 +239,17 @@ export class GameInputController {
       e.preventDefault();
       this.host.cycleInventory(1);
     }
+
+    if (isMp && (e.code === 'Enter' || e.code === 'NumpadEnter') && !e.repeat) {
+      e.preventDefault();
+      this.clearMovementAndMouse();
+      if (document.pointerLockElement) {
+        document.exitPointerLock();
+      }
+      this.host.onOpenChat?.();
+      return;
+    }
+
     if (
       (e.code === b.inventoryUse ||
         ((e.code === 'Enter' || e.code === 'NumpadEnter') && !this.isCodeBound(e.code))) &&
@@ -236,7 +261,15 @@ export class GameInputController {
     if (e.code === b.crosshairCycle && !e.repeat) {
       this.host.cycleCrosshair();
     }
-    if (e.code === b.automap) {
+    if (isMp) {
+      if (e.code === 'Tab') {
+        e.preventDefault();
+        this.host.onScoreboardHold?.(true);
+      } else if (e.code === 'KeyM' && !e.repeat) {
+        e.preventDefault();
+        this.host.toggleAutomap();
+      }
+    } else if (e.code === b.automap) {
       e.preventDefault();
       if (!e.repeat) {
         this.host.toggleAutomap();
@@ -246,6 +279,9 @@ export class GameInputController {
 
   private onKeyUp = (e: KeyboardEvent) => {
     this.keysHeld.delete(e.code);
+    if (e.code === 'Tab' && (this.host.isMultiplayerActive?.() ?? false)) {
+      this.host.onScoreboardHold?.(false);
+    }
   };
 
   private onWindowBlur = () => {
@@ -253,6 +289,9 @@ export class GameInputController {
     this.mouseDownLeft = false;
     this.mouseDragging = false;
     this.host.setJetpackSound(false);
+    if (this.host.isMultiplayerActive?.() ?? false) {
+      this.host.onScoreboardHold?.(false);
+    }
   };
 
   private onMouseDown = (e: MouseEvent) => {

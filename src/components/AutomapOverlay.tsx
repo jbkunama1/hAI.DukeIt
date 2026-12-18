@@ -7,6 +7,7 @@ interface AutomapOverlayProps {
   sectorTitle: string;
   secretsFound: number;
   secretsTotal: number;
+  isMultiplayer?: boolean;
 }
 
 export const AutomapOverlay: React.FC<AutomapOverlayProps> = ({
@@ -15,6 +16,7 @@ export const AutomapOverlay: React.FC<AutomapOverlayProps> = ({
   sectorTitle,
   secretsFound,
   secretsTotal,
+  isMultiplayer = false,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -475,7 +477,7 @@ export const AutomapOverlay: React.FC<AutomapOverlayProps> = ({
             {automap.enemyScanRemaining && automap.enemyScanRemaining > 0
               ? `RADAR ${automap.enemyScanRemaining}s · `
               : ''}
-            SECRETS {secretsFound}/{secretsTotal} · [TAB] CLOSE
+            SECRETS {secretsFound}/{secretsTotal} · {isMultiplayer ? '[M]' : '[TAB]'} CLOSE
           </span>
         </div>
 

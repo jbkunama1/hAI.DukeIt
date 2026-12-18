@@ -29,8 +29,11 @@ import {
   createEnemyModel,
   createExplosiveBarrelModel,
   createHoloDecoyModel,
+  createMultiplayerPlayerSprite,
   createPickupModel,
   createViewmodelRig,
+  MultiplayerPlayerRig,
+  updateMultiplayerPlayerSprite,
   ViewmodelRig,
 } from './models';
 import type { LevelData, SecretPanelEntity } from './level';
@@ -107,6 +110,31 @@ import {
   recordBestTime,
   getMostRecentSaveSlot,
 } from './save';
+import {
+  FIXED_SIM_DT,
+  PLAYER_CROUCH_EYE,
+  PLAYER_CROUCH_HEIGHT,
+  PLAYER_RADIUS,
+  PLAYER_STAND_EYE,
+  PLAYER_STAND_HEIGHT,
+  getCeilingHeightAtShared,
+  getFloorHeightAtShared,
+  rayIntersectsAABBShared,
+  resolveHorizontalCollisionShared,
+} from '../../shared/physics';
+import { getMultiplayerArena, SharedArenaConfig } from '../../shared/arenaGeometry';
+import {
+  CustomArenaPayload,
+  NetLobbyPlayer,
+  NetRoomPhase,
+  NetRoomSettings,
+} from '../../shared/protocol';
+import {
+  buildArenaPayloadFromLevelJson,
+  buildRuntimeLevelFromJson,
+  loadSavedCustomLevels,
+} from './customLevels';
+import { NetClient, NetConnectionStatus } from '../net/netClient';
 
 export { KILL_QUIPS, FREEZE_QUIPS, SECRET_QUIPS };
 
@@ -159,12 +187,7 @@ const _projDir = new THREE.Vector3();
 const _euler = new THREE.Euler(0, 0, 0, 'YXZ');
 const _tripbombBox: AABBCollider = { minX: 0, maxX: 0, minY: 0, maxY: 0, minZ: 0, maxZ: 0 };
 const _decoyTarget = { active: false, x: 0, y: 0, z: 0 };
-
-const PLAYER_RADIUS = 0.55;
-const PLAYER_STAND_HEIGHT = 1.85;
-const PLAYER_CROUCH_HEIGHT = 1.05;
-const PLAYER_STAND_EYE = 1.62;
-const PLAYER_CROUCH_EYE = 0.88;
+const _collPairOut: [number, number] = [0, 0];
 
 function detectSoftwareWebGL(): boolean {
   try {
@@ -270,6 +293,75 @@ export class NukeGameEngine {
   private lastTimestamp = 0;
   private titleTime = 0;
   private hudEmitAccum = 0;
+  private simAccum = 0;
+
+  // Multiplayer Netcode (Sprint 9A + 9B)
+  private netClient: NetClient | null = null;
+  private isMultiplayer = false;
+  private netStatus: NetConnectionStatus = 'offline';
+  private netError: string | null = null;
+  private mpFireQueued = false;
+  private mpPrevAlive = true;
+  private mpPhase: NetRoomPhase = 'lobby';
+  private mpIsHost = false;
+  private mpHostId = '';
+  private mpSettings: NetRoomSettings = {
+    mode: 'deathmatch',
+    arenaId: 'e1l1_dm',
+    fragLimit: 15,
+    timeLimitSec: 300,
+    weaponRespawn: true,
+    allowLateJoin: true,
+    customArena: null,
+  };
+  private mpLobbyPlayers: NetLobbyPlayer[] = [];
+  private mpStandings: NetLobbyPlayer[] = [];
+  private mpMatchEndReason: 'fragLimit' | 'timeLimit' | 'coopVictory' | 'hostEnded' | null = null;
+  private mpWinnerName: string | null = null;
+  private mpKillFeed: Array<{
+    id: number;
+    attackerName: string;
+    victimName: string;
+    weapon: string;
+    quip?: string;
+    ts: number;
+  }> = [];
+  private mpChatMessages: Array<{
+    id: number;
+    senderName: string;
+    text: string;
+    system?: boolean;
+    ts: number;
+  }> = [];
+  private mpNextUiEventId = 1;
+  private mpChatOpen = false;
+  private mpScoreboardOpen = false;
+  private mpDamageArcs: Array<{ id: number; angleRad: number; alpha: number }> = [];
+  private mpRespawnTimer = 0;
+  private mpInvuln = false;
+  private mpShrunk = false;
+  private mpKickedReason: string | null = null;
+  private mpActiveCustomArena: CustomArenaPayload | null = null;
+
+  private remotePlayerGroup: THREE.Group;
+  private remotePlayerMeshes = new Map<string, MultiplayerPlayerRig>();
+  private remoteProjMeshes = new Map<number, THREE.Mesh>();
+  private remotePickupMeshes = new Map<number, { mesh: THREE.Group; type: string }>();
+  private remotePipeBombMeshes = new Map<number, THREE.Group>();
+  private remoteTripbombMeshes = new Map<
+    number,
+    { group: THREE.Group; box: THREE.Mesh; beam: THREE.Mesh }
+  >();
+  private remoteCoopEnemyMeshes = new Map<number, ReturnType<typeof createEnemyModel>>();
+
+  private remoteProjGeo: THREE.SphereGeometry | null = null;
+  private remoteProjMat: THREE.MeshBasicMaterial | null = null;
+  private remotePipeGeo: THREE.CylinderGeometry | null = null;
+  private remotePipeMat: THREE.MeshStandardMaterial | null = null;
+  private remoteTripBoxGeo: THREE.BoxGeometry | null = null;
+  private remoteTripBoxMat: THREE.MeshStandardMaterial | null = null;
+  private remoteTripBeamGeo: THREE.CylinderGeometry | null = null;
+  private remoteTripBeamMat: THREE.MeshBasicMaterial | null = null;
 
   // Game state
   private phase: GamePhase = 'title';
@@ -1045,6 +1137,8 @@ export class NukeGameEngine {
     // Dynamic entity & hazard zone containers
     this.dynamicGroup = new THREE.Group();
     this.scene.add(this.dynamicGroup);
+    this.remotePlayerGroup = new THREE.Group();
+    this.scene.add(this.remotePlayerGroup);
     this.hazardGroup = new THREE.Group();
     this.scene.add(this.hazardGroup);
     this.hazardZones = new HazardZoneManager(this.hazardGroup);
@@ -1067,7 +1161,13 @@ export class NukeGameEngine {
       selectWeapon: (id) => this.selectWeapon(id),
       tryThrowExtraPipeBomb: () => this.tryThrowExtraPipeBomb(),
       triggerMightyBoot: () => this.triggerMightyBoot(),
-      tryInteract: () => tryInteract(this.getInteractablesContext()),
+      tryInteract: () => {
+        if (this.isMultiplayer && this.netClient) {
+          this.netClient.sendInteract();
+        } else {
+          tryInteract(this.getInteractablesContext());
+        }
+      },
       tryFireWeapon: () => this.tryFireWeapon(),
       toggleCrouch: () => {
         this.crouchToggled = !this.crouchToggled;
@@ -1095,6 +1195,26 @@ export class NukeGameEngine {
       quickSave: () => this.quickSave(),
       quickLoad: () => this.quickLoad(),
       toggleDebugMenu: () => this.toggleDebugMenu(),
+      isMultiplayerActive: () => this.isMultiplayer,
+      isChatOpen: () => this.mpChatOpen,
+      onScoreboardHold: (held) => {
+        if (this.mpScoreboardOpen !== held) {
+          this.mpScoreboardOpen = held;
+          this.emitHud();
+        }
+      },
+      onOpenChat: () => {
+        if (this.isMultiplayer && this.phase === 'playing') {
+          this.mpChatOpen = true;
+          this.emitHud();
+        }
+      },
+      onDetonatePipeBombs: () => {
+        if (this.isMultiplayer && this.netClient) {
+          this.netClient.sendDetonatePipeBombs();
+          this.audio.playDetonatorClick();
+        }
+      },
     });
 
     if (typeof window !== 'undefined') {
@@ -1262,6 +1382,7 @@ export class NukeGameEngine {
   }
 
   private async startNewMissionAsync(sectorIndex = 0): Promise<void> {
+    this.disconnectMultiplayerInternal();
     const safeIdx = THREE.MathUtils.clamp(sectorIndex, 0, SECTORS.length - 1);
     this.audio.unlock();
     this.audio.setMusicSector(safeIdx);
@@ -1438,6 +1559,7 @@ export class NukeGameEngine {
   }
 
   private async returnToTitleAsync(): Promise<void> {
+    this.disconnectMultiplayerInternal();
     this.phase = 'title';
     this.automapOpen = false;
     this.debugMenuOpen = false;
@@ -1475,6 +1597,494 @@ export class NukeGameEngine {
     this.populateSectorEntities(this.sectorIdx);
     this.emitHud();
     this.emitWeaponOverlay(0, 0);
+  }
+
+  public connectMultiplayer(
+    url: string,
+    roomCode: string,
+    playerName: string,
+    arenaId = 'e1l1_dm',
+    customArena: CustomArenaPayload | null = null,
+  ): void {
+    void this.connectMultiplayerAsync(url, roomCode, playerName, arenaId, customArena);
+  }
+
+  public updateMpRoomSettings(settings: NetRoomSettings): void {
+    if (!this.netClient) return;
+    if (settings.arenaId.startsWith('custom:') && !settings.customArena) {
+      const saved = loadSavedCustomLevels().find((l) => `custom:${l.meta.id}` === settings.arenaId);
+      if (saved) {
+        settings = { ...settings, customArena: buildArenaPayloadFromLevelJson(saved) };
+      }
+    }
+    this.netClient.sendUpdateSettings(settings);
+  }
+
+  public startMpMatch(): void {
+    this.netClient?.sendStartMatch();
+  }
+
+  public returnMpToLobby(): void {
+    if (!this.netClient) return;
+    this.netClient.sendReturnToLobby();
+  }
+
+  public sendMpChat(text: string): void {
+    if (!this.netClient) return;
+    this.netClient.sendChat(text);
+    this.mpChatOpen = false;
+    this.emitHud();
+  }
+
+  public setMpChatOpen(open: boolean): void {
+    this.mpChatOpen = open;
+    if (!open && this.isMultiplayer && this.phase === 'playing') {
+      this.requestPointerLockSafe();
+    }
+    this.emitHud();
+  }
+
+  public kickMpPlayer(targetId: string): void {
+    this.netClient?.sendKickPlayer(targetId);
+  }
+
+  public muteMpPlayer(targetId: string, muted: boolean): void {
+    this.netClient?.sendMutePlayer(targetId, muted);
+  }
+
+  public clearMpKickedReason(): void {
+    this.mpKickedReason = null;
+    this.emitHud();
+  }
+
+  public disconnectMultiplayer(): void {
+    this.disconnectMultiplayerInternal();
+    if (this.phase === 'playing') {
+      this.returnToTitle();
+    } else {
+      this.emitHud();
+    }
+  }
+
+  private disconnectMultiplayerInternal(): void {
+    this.isMultiplayer = false;
+    this.mpFireQueued = false;
+    this.mpPrevAlive = true;
+    this.mpPhase = 'lobby';
+    this.mpIsHost = false;
+    this.mpHostId = '';
+    this.mpLobbyPlayers = [];
+    this.mpStandings = [];
+    this.mpMatchEndReason = null;
+    this.mpWinnerName = null;
+    this.mpKillFeed = [];
+    this.mpChatMessages = [];
+    this.mpChatOpen = false;
+    this.mpScoreboardOpen = false;
+    this.mpDamageArcs = [];
+    this.mpRespawnTimer = 0;
+    this.mpInvuln = false;
+    this.mpShrunk = false;
+    this.mpActiveCustomArena = null;
+    if (this.netClient) {
+      this.netClient.disconnect();
+      this.netClient = null;
+    }
+    this.netStatus = 'offline';
+    this.netError = null;
+    this.clearRemoteEntities();
+  }
+
+  private clearRemoteEntities(): void {
+    for (const rig of this.remotePlayerMeshes.values()) {
+      this.remotePlayerGroup.remove(rig.root);
+      rig.spriteGeo.dispose();
+      rig.spriteMat.dispose();
+      rig.nameplateMat.dispose();
+      rig.nameplateTex.dispose();
+    }
+    this.remotePlayerMeshes.clear();
+    for (const mesh of this.remoteProjMeshes.values()) {
+      this.remotePlayerGroup.remove(mesh);
+    }
+    this.remoteProjMeshes.clear();
+    for (const pk of this.remotePickupMeshes.values()) {
+      this.remotePlayerGroup.remove(pk.mesh);
+      disposeDynamicObject(pk.mesh, this.projAssets);
+    }
+    this.remotePickupMeshes.clear();
+    for (const pb of this.remotePipeBombMeshes.values()) {
+      this.remotePlayerGroup.remove(pb);
+    }
+    this.remotePipeBombMeshes.clear();
+    for (const tb of this.remoteTripbombMeshes.values()) {
+      this.remotePlayerGroup.remove(tb.group);
+    }
+    this.remoteTripbombMeshes.clear();
+    for (const ce of this.remoteCoopEnemyMeshes.values()) {
+      this.remotePlayerGroup.remove(ce.root);
+      disposeDynamicObject(ce.root, this.projAssets);
+    }
+    this.remoteCoopEnemyMeshes.clear();
+  }
+
+  private ensureRemoteSharedAssets(): void {
+    if (this.remoteProjGeo) return;
+    this.remoteProjGeo = new THREE.SphereGeometry(0.18, 8, 8);
+    this.remoteProjMat = new THREE.MeshBasicMaterial({ color: 0xf97316 });
+    this.remotePipeGeo = new THREE.CylinderGeometry(0.11, 0.11, 0.34, 8);
+    this.remotePipeMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.7, roughness: 0.3 });
+    this.remoteTripBoxGeo = new THREE.BoxGeometry(0.22, 0.22, 0.14);
+    this.remoteTripBoxMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, emissive: 0xef4444, emissiveIntensity: 0.7 });
+    this.remoteTripBeamGeo = new THREE.CylinderGeometry(0.02, 0.02, 1, 6);
+    this.remoteTripBeamGeo.rotateX(Math.PI / 2);
+    this.remoteTripBeamMat = new THREE.MeshBasicMaterial({
+      color: 0xff1e1e,
+      transparent: true,
+      opacity: 0.78,
+    });
+  }
+
+  private async connectMultiplayerAsync(
+    url: string,
+    roomCode: string,
+    playerName: string,
+    arenaId = 'e1l1_dm',
+    customArena: CustomArenaPayload | null = null,
+  ): Promise<void> {
+    this.disconnectMultiplayerInternal();
+    this.mpKickedReason = null;
+    this.mpActiveCustomArena = customArena;
+    this.isMultiplayer = true;
+    this.mpPhase = 'lobby';
+
+    const client = new NetClient({
+      onStatusChange: (status, errMsg) => {
+        this.netStatus = status;
+        this.netError = errMsg ?? null;
+        if (status === 'error' && errMsg) {
+          this.showToast(`NET: ${errMsg}`);
+        }
+        this.emitHud();
+      },
+      onWelcome: (playerId, joinedCode, _arena, phase, settings, players, isHost) => {
+        this.mpPhase = phase;
+        this.mpIsHost = isHost;
+        this.mpSettings = settings;
+        this.mpLobbyPlayers = players;
+        const hostPlayer = players.find((p) => p.isHost);
+        this.mpHostId = hostPlayer ? hostPlayer.id : isHost ? playerId : '';
+        this.showToast(`JOINED LOBBY ${joinedCode}`);
+        this.emitHud();
+      },
+      onLobbyState: (msg) => {
+        const myId = this.netClient?.getPlayerId();
+        this.mpPhase = msg.phase;
+        this.mpHostId = msg.hostId;
+        this.mpIsHost = Boolean(myId && msg.hostId === myId);
+        this.mpSettings = msg.settings;
+        this.mpLobbyPlayers = msg.players;
+        if (msg.phase === 'lobby' && this.phase === 'playing') {
+          this.phase = 'title';
+          this.automapOpen = false;
+          this.mpScoreboardOpen = false;
+          this.mpChatOpen = false;
+          this.viewmodel.root.visible = false;
+          this.audio.stopMusic();
+          if (document.pointerLockElement) {
+            document.exitPointerLock?.();
+          }
+          this.clearRemoteEntities();
+        }
+        this.emitHud();
+      },
+      onMatchStarted: (msg, arena) => {
+        void this.beginMultiplayerMatchAsync(arena, msg.settings, msg.spawn);
+      },
+      onMatchEnded: (msg) => {
+        this.mpPhase = 'ended';
+        this.mpMatchEndReason = msg.reason;
+        this.mpWinnerName = msg.winnerName;
+        this.mpStandings = msg.standings;
+        this.mpScoreboardOpen = false;
+        this.mpChatOpen = false;
+        this.input.clearMovementAndMouse();
+        this.audio.setJetpackSound(false);
+        this.audio.playNukeSwitch();
+        if (document.pointerLockElement) {
+          document.exitPointerLock?.();
+        }
+        this.emitHud();
+      },
+      onChat: (msg) => {
+        this.mpChatMessages = [
+          ...this.mpChatMessages.slice(-29),
+          {
+            id: this.mpNextUiEventId++,
+            senderName: msg.senderName,
+            text: msg.text,
+            system: msg.system,
+            ts: msg.ts,
+          },
+        ];
+        if (!msg.system) {
+          this.audio.playWeaponSwitch();
+        }
+        this.emitHud();
+      },
+      onKicked: (reason) => {
+        this.mpKickedReason = reason;
+        this.disconnectMultiplayerInternal();
+        if (this.phase === 'playing') {
+          this.returnToTitle();
+        } else {
+          this.emitHud();
+        }
+      },
+      onEvents: (events) => {
+        const myId = this.netClient?.getPlayerId();
+        const now = Date.now();
+        for (let i = 0; i < events.length; i++) {
+          const ev = events[i];
+          if (ev.type === 'hit') {
+            this.spawnParticles(ev.x, ev.y, ev.z, 0xef4444, 6, 4.5);
+            if (ev.attackerId === myId) {
+              this.hitMarker = 'hit';
+              this.hitMarkerTimer = 0.16;
+              this.audio.playEnemyVocal('trooper', 'hurt');
+            } else if (ev.victimId === myId) {
+              this.damageFlash = Math.min(1, this.damageFlash + 0.55);
+              this.audio.playPlayerHurt();
+              const dx = ev.sourceX - this.playerX;
+              const dz = ev.sourceZ - this.playerZ;
+              if (Math.hypot(dx, dz) > 0.1) {
+                const worldAngle = Math.atan2(dx, dz);
+                const forwardAngle = Math.atan2(-Math.sin(this.playerYaw), -Math.cos(this.playerYaw));
+                this.mpDamageArcs.push({
+                  id: this.mpNextUiEventId++,
+                  angleRad: worldAngle - forwardAngle,
+                  alpha: 1.0,
+                });
+                if (this.mpDamageArcs.length > 6) this.mpDamageArcs.shift();
+              }
+            }
+          } else if (ev.type === 'kill') {
+            this.mpKillFeed = [
+              ...this.mpKillFeed.slice(-4),
+              {
+                id: this.mpNextUiEventId++,
+                attackerName: ev.attackerName,
+                victimName: ev.victimName,
+                weapon: ev.weapon,
+                quip: ev.quip,
+                ts: now,
+              },
+            ];
+            if (ev.attackerId === myId) {
+              this.kills += 1;
+              this.score += 250;
+              this.hitMarker = 'kill';
+              this.hitMarkerTimer = 0.28;
+              this.audio.playEnemyVocal('trooper', 'death');
+              if (ev.weapon === 'stomp') this.audio.playSquish();
+            } else if (ev.weapon === 'stomp') {
+              this.audio.playSquish();
+            }
+          } else if (ev.type === 'pickup' && ev.playerId === myId) {
+            this.handleLocalMpPickup(ev.pickupType);
+          } else if (ev.type === 'quip') {
+            const dist = Math.hypot(ev.x - this.playerX, ev.y - this.playerY, ev.z - this.playerZ);
+            if (ev.playerId === myId) {
+              this.showToast(ev.line);
+              this.audio.speakOneLiner(ev.line, false, 1.0);
+            } else if (dist < 28) {
+              const scale = THREE.MathUtils.clamp(1 / (1 + dist * 0.08), 0.14, 0.85);
+              if (dist < 15) {
+                this.showToast(`${ev.playerName}: ${ev.line}`);
+              }
+              this.audio.speakOneLiner(ev.line, false, scale);
+            }
+          }
+        }
+      },
+      onServerHealthUpdate: (hp, armor, alive, invuln, shrunk, respawnTimer) => {
+        this.health = hp;
+        this.armor = armor;
+        this.mpInvuln = invuln;
+        this.mpShrunk = shrunk;
+        this.mpRespawnTimer = respawnTimer;
+        if (this.mpPrevAlive && !alive) {
+          this.damageFlash = 1.0;
+          this.showToast('FRAGGED — RESPAWNING...');
+        } else if (!this.mpPrevAlive && alive) {
+          this.damageFlash = 0;
+          this.showToast('RESPAWNED IN ARENA!');
+        }
+        this.mpPrevAlive = alive;
+      },
+    });
+
+    this.netClient = client;
+    client.connect(url, roomCode, playerName, arenaId, customArena);
+    this.emitHud();
+  }
+
+  private async beginMultiplayerMatchAsync(
+    arena: SharedArenaConfig,
+    settings: NetRoomSettings,
+    spawn: { x: number; y: number; z: number; yaw: number },
+  ): Promise<void> {
+    if (!this.isMultiplayer || this.disposed) return;
+    this.clearRemoteEntities();
+    this.mpPhase = 'playing';
+    this.mpMatchEndReason = null;
+    this.mpWinnerName = null;
+    this.mpKillFeed = [];
+    this.mpDamageArcs = [];
+    this.mpScoreboardOpen = false;
+    this.mpChatOpen = false;
+    this.audio.unlock();
+
+    if (arena.sectorIndex >= 0) {
+      const sectorIdx = THREE.MathUtils.clamp(arena.sectorIndex, 0, SECTORS.length - 1);
+      this.audio.setMusicSector(sectorIdx);
+      this.audio.startMusic(true);
+      const ok = await this.ensureLevelForSector(sectorIdx);
+      if (!ok || this.disposed) return;
+      this.sectorIdx = sectorIdx;
+      this.loadSectorSync(sectorIdx);
+    } else {
+      // Custom JSON arena
+      this.audio.setMusicSector(0);
+      this.audio.startMusic(true);
+      const customId = arena.id.replace(/^custom:/, '');
+      const schema = loadSavedCustomLevels().find((l) => l.meta.id === customId);
+      if (schema) {
+        const built = buildRuntimeLevelFromJson(schema, this.textures);
+        this.waterZones.dispose(this.scene);
+        this.scene.remove(this.level.levelGroup);
+        this.level.dispose();
+        this.level = built;
+        this.loadedLevelMapIndex = -1;
+        this.scene.add(this.level.levelGroup);
+        this.waterZones = new WaterZoneManager(this.scene, this.level.waterZones);
+        this.clearDynamicEntities();
+      }
+    }
+
+    // Clear local SP enemies & SP pickups — server snapshots drive MP pickups and Co-op enemies
+    for (const e of this.enemies) {
+      this.dynamicGroup.remove(e.rig.root);
+      disposeDynamicObject(e.rig.root, this.projAssets);
+    }
+    this.enemies = [];
+    for (const p of this.pickups) {
+      this.dynamicGroup.remove(p.mesh);
+      disposeDynamicObject(p.mesh, this.projAssets);
+    }
+    this.pickups = [];
+    this.totalEnemiesInSector = settings.mode === 'coop' ? arena.coopEnemies.length : 0;
+
+    this.health = 100;
+    this.armor = 50;
+    this.kills = 0;
+    this.score = 0;
+    this.inventory.resetForNewMission();
+    this.setNightVisionVisual(false);
+    this.activeWeapon = 'shotgun';
+    this.ownedWeapons = {
+      pistol: true,
+      shotgun: true,
+      chaingun: true,
+      rpg: false,
+      pipebomb: true,
+      freezer: false,
+      devastator: false,
+      shrinker: false,
+      tripbomb: true,
+    };
+    this.ammo = {
+      pistol: 999,
+      shotgun: 40,
+      chaingun: 120,
+      rpg: 0,
+      pipebomb: 3,
+      freezer: 0,
+      devastator: 0,
+      shrinker: 0,
+      tripbomb: 2,
+    };
+    this.selectWeapon('shotgun', true);
+
+    if (this.netClient) {
+      this.netClient.predictedState.x = spawn.x;
+      this.netClient.predictedState.y = spawn.y;
+      this.netClient.predictedState.z = spawn.z;
+      this.netClient.predictedState.yaw = spawn.yaw;
+      this.playerX = spawn.x;
+      this.playerY = spawn.y;
+      this.playerZ = spawn.z;
+      this.playerYaw = spawn.yaw;
+      this.playerPitch = 0;
+    }
+
+    this.mpPrevAlive = true;
+    this.phase = 'playing';
+    this.viewmodel.root.visible = false;
+    this.requestPointerLockSafe();
+    this.emitHud();
+    this.emitWeaponOverlay(0, 0);
+  }
+
+  private handleLocalMpPickup(type: string): void {
+    this.pickupFlash = 0.35;
+    const isWeapon = type === 'shotgun' || type === 'chaingun' || type === 'rpg' || type.startsWith('weapon_');
+    this.audio.playPickup(isWeapon || type === 'atomic');
+    if (type === 'shotgun') {
+      this.ownedWeapons.shotgun = true;
+      this.ammo.shotgun = Math.min(WEAPONS.shotgun.maxAmmo, this.ammo.shotgun + 12);
+    } else if (type === 'chaingun') {
+      this.ownedWeapons.chaingun = true;
+      this.ammo.chaingun = Math.min(WEAPONS.chaingun.maxAmmo, this.ammo.chaingun + 50);
+    } else if (type === 'rpg') {
+      this.ownedWeapons.rpg = true;
+      this.ammo.rpg = Math.min(WEAPONS.rpg.maxAmmo, this.ammo.rpg + 6);
+      this.selectWeapon('rpg');
+    } else if (type === 'weapon_freezer') {
+      this.ownedWeapons.freezer = true;
+      this.ammo.freezer = Math.min(WEAPONS.freezer.maxAmmo, this.ammo.freezer + 40);
+      this.selectWeapon('freezer');
+    } else if (type === 'weapon_devastator') {
+      this.ownedWeapons.devastator = true;
+      this.ammo.devastator = Math.min(WEAPONS.devastator.maxAmmo, this.ammo.devastator + 40);
+      this.selectWeapon('devastator');
+    } else if (type === 'weapon_shrinker') {
+      this.ownedWeapons.shrinker = true;
+      this.ammo.shrinker = Math.min(WEAPONS.shrinker.maxAmmo, this.ammo.shrinker + 20);
+      this.selectWeapon('shrinker');
+    } else if (type === 'weapon_pipebomb' || type === 'pipebomb_ammo') {
+      this.ownedWeapons.pipebomb = true;
+      this.ammo.pipebomb = Math.min(WEAPONS.pipebomb.maxAmmo, this.ammo.pipebomb + 4);
+      if (type === 'weapon_pipebomb') this.selectWeapon('pipebomb');
+    } else if (type === 'weapon_tripbomb' || type === 'tripbomb_ammo') {
+      this.ownedWeapons.tripbomb = true;
+      this.ammo.tripbomb = Math.min(WEAPONS.tripbomb.maxAmmo, this.ammo.tripbomb + 3);
+      if (type === 'weapon_tripbomb') this.selectWeapon('tripbomb');
+    } else if (type === 'shells') {
+      this.ammo.shotgun = Math.min(WEAPONS.shotgun.maxAmmo, this.ammo.shotgun + 10);
+    } else if (type === 'chaingun_ammo') {
+      this.ammo.chaingun = Math.min(WEAPONS.chaingun.maxAmmo, this.ammo.chaingun + 50);
+    } else if (type === 'rockets') {
+      this.ammo.rpg = Math.min(WEAPONS.rpg.maxAmmo, this.ammo.rpg + 5);
+    } else if (type === 'freezer_ammo') {
+      this.ammo.freezer = Math.min(WEAPONS.freezer.maxAmmo, this.ammo.freezer + 25);
+    } else if (type === 'devastator_ammo') {
+      this.ammo.devastator = Math.min(WEAPONS.devastator.maxAmmo, this.ammo.devastator + 24);
+    } else if (type === 'shrinker_ammo') {
+      this.ammo.shrinker = Math.min(WEAPONS.shrinker.maxAmmo, this.ammo.shrinker + 12);
+    }
+    this.showToast(`COLLECTED ${type.replace('weapon_', '').replace('_', ' ').toUpperCase()}`);
+    this.emitHud();
   }
 
   public toggleMute(): void {
@@ -1579,6 +2189,7 @@ export class NukeGameEngine {
 
   private loadSectorSync(index: number): void {
     this.audio.setMusicSector(index);
+    this.simAccum = 0;
     this.elapsedSeconds = 0;
     this.kills = 0;
     this.secretsFound = 0;
@@ -1967,7 +2578,11 @@ export class NukeGameEngine {
     this.weaponRecoil = Math.min(0.42, this.weaponRecoil + 0.22);
     this.shotsFired++;
     this.audio.playPipeBombThrow();
-    this.spawnPipeBomb();
+    if (this.isMultiplayer) {
+      this.mpFireQueued = true;
+    } else {
+      this.spawnPipeBomb();
+    }
     this.emitHud();
   }
 
@@ -1988,6 +2603,55 @@ export class NukeGameEngine {
 
   private tryFireWeapon(): void {
     if (this.fireCooldown > 0 || this.phase !== 'playing') return;
+    if (this.isMultiplayer) {
+      if (this.netClient && !this.netClient.predictedState.alive) return;
+      const myId = this.netClient?.getPlayerId();
+      if (this.activeWeapon === 'pipebomb') {
+        const hasOwnPipe =
+          this.netClient?.getPipeBombs().some((pb) => pb.ownerId === myId) ?? false;
+        if (hasOwnPipe && this.netClient) {
+          this.netClient.sendDetonatePipeBombs();
+          this.audio.playDetonatorClick();
+          this.detonatorPressTimer = 0.22;
+          this.fireCooldown = 0.3;
+          return;
+        }
+        if (this.ammo.pipebomb <= 0) {
+          this.audio.playEmptyClick();
+          return;
+        }
+        this.ammo.pipebomb = Math.max(0, this.ammo.pipebomb - 1);
+      } else if (this.activeWeapon === 'tripbomb') {
+        if (this.ammo.tripbomb <= 0) {
+          this.audio.playEmptyClick();
+          return;
+        }
+        this.ammo.tripbomb = Math.max(0, this.ammo.tripbomb - 1);
+      }
+      const mpDef = WEAPONS[this.activeWeapon];
+      this.fireCooldown = 1 / mpDef.fireRate;
+      this.weaponRecoil = Math.min(0.45, this.weaponRecoil + mpDef.recoilKick);
+      this.cameraShake.addWeaponFire(this.activeWeapon, mpDef.shake, this.devastatorSide);
+      this.muzzleFlashTimer = 0.055;
+      this.shotsFired++;
+      this.mpFireQueued = true;
+      if (this.activeWeapon === 'pistol') this.audio.playPistol();
+      else if (this.activeWeapon === 'shotgun') {
+        this.audio.playShotgun();
+        this.shotgunPumpTimer = 0.44;
+      } else if (this.activeWeapon === 'chaingun') {
+        this.audio.playChaingun();
+        this.chaingunSpinAngle += 0.9;
+      } else if (this.activeWeapon === 'rpg') this.audio.playRpgLaunch();
+      else if (this.activeWeapon === 'freezer') this.audio.playFreezerShot();
+      else if (this.activeWeapon === 'devastator') {
+        this.audio.playDevastatorShot();
+        this.devastatorSide = this.devastatorSide === -1 ? 1 : -1;
+      } else if (this.activeWeapon === 'shrinker') this.audio.playShrinkerShot();
+      else if (this.activeWeapon === 'pipebomb') this.audio.playPipeBombThrow();
+      else if (this.activeWeapon === 'tripbomb') this.audio.playTripbombPlace();
+      return;
+    }
     const def = WEAPONS[this.activeWeapon];
 
     // Pipe Bomb special flow: click while bombs are planted -> DETONATE!
@@ -3282,46 +3946,7 @@ export class NukeGameEngine {
     b: AABBCollider,
     maxDist: number,
   ): number {
-    let tmin = 0;
-    let tmax = maxDist;
-
-    if (Math.abs(dx) < 1e-6) {
-      if (ox < b.minX || ox > b.maxX) return -1;
-    } else {
-      const inv = 1 / dx;
-      let t1 = (b.minX - ox) * inv;
-      let t2 = (b.maxX - ox) * inv;
-      if (t1 > t2) [t1, t2] = [t2, t1];
-      tmin = Math.max(tmin, t1);
-      tmax = Math.min(tmax, t2);
-      if (tmin > tmax) return -1;
-    }
-
-    if (Math.abs(dy) < 1e-6) {
-      if (oy < b.minY || oy > b.maxY) return -1;
-    } else {
-      const inv = 1 / dy;
-      let t1 = (b.minY - oy) * inv;
-      let t2 = (b.maxY - oy) * inv;
-      if (t1 > t2) [t1, t2] = [t2, t1];
-      tmin = Math.max(tmin, t1);
-      tmax = Math.min(tmax, t2);
-      if (tmin > tmax) return -1;
-    }
-
-    if (Math.abs(dz) < 1e-6) {
-      if (oz < b.minZ || oz > b.maxZ) return -1;
-    } else {
-      const inv = 1 / dz;
-      let t1 = (b.minZ - oz) * inv;
-      let t2 = (b.maxZ - oz) * inv;
-      if (t1 > t2) [t1, t2] = [t2, t1];
-      tmin = Math.max(tmin, t1);
-      tmax = Math.min(tmax, t2);
-      if (tmin > tmax) return -1;
-    }
-
-    return tmin >= 0 ? tmin : -1;
+    return rayIntersectsAABBShared(ox, oy, oz, dx, dy, dz, b, maxDist);
   }
 
   private castBulletRay(
@@ -3841,95 +4466,24 @@ export class NukeGameEngine {
   // PHYSICS & COLLISION
   // ===========================================================================
   private getFloorHeightAt(x: number, z: number, currentFootY: number): number {
-    let bestY = -Infinity;
-    let hasRecessed = false;
-    let hasNonRecessedAtZero = false;
-    for (const f of this.level.floorZones) {
-      if (x >= f.minX && x <= f.maxX && z >= f.minZ && z <= f.maxZ) {
-        let fy = f.y;
-        if (f.rampAxis === 'x' && f.yStart !== undefined && f.yEnd !== undefined) {
-          const t = THREE.MathUtils.clamp((x - f.minX) / Math.max(0.001, f.maxX - f.minX), 0, 1);
-          fy = THREE.MathUtils.lerp(f.yStart, f.yEnd, t);
-        } else if (f.rampAxis === 'z' && f.yStart !== undefined && f.yEnd !== undefined) {
-          const t = THREE.MathUtils.clamp((z - f.minZ) / Math.max(0.001, f.maxZ - f.minZ), 0, 1);
-          fy = THREE.MathUtils.lerp(f.yStart, f.yEnd, t);
-        }
-        if (f.recessedFloor) {
-          hasRecessed = true;
-        } else if (Math.abs(fy) < 0.05) {
-          hasNonRecessedAtZero = true;
-        }
-        if (fy <= currentFootY + 0.72 && fy > bestY) {
-          bestY = fy;
-        }
-      }
-    }
-    if (!hasRecessed || hasNonRecessedAtZero) {
-      if (0 <= currentFootY + 0.72 && 0 > bestY) {
-        bestY = 0;
-      }
-    }
-    return Number.isFinite(bestY) ? bestY : 0;
+    return getFloorHeightAtShared(this.level.floorZones, x, z, currentFootY);
   }
 
   private getCeilingHeightAt(x: number, z: number, footY: number, radius = 0.5): number {
-    let minCeiling = Infinity;
-    for (const col of this.level.colliders) {
-      if (col.maxY <= footY + 0.65 || col.minY < footY + 0.55) continue;
-      const closestX = THREE.MathUtils.clamp(x, col.minX, col.maxX);
-      const closestZ = THREE.MathUtils.clamp(z, col.minZ, col.maxZ);
-      const dx = x - closestX;
-      const dz = z - closestZ;
-      if (dx * dx + dz * dz < radius * radius) {
-        if (col.minY < minCeiling) {
-          minCeiling = col.minY;
-        }
-      }
-    }
-    return minCeiling;
+    return getCeilingHeightAtShared(this.level.colliders, x, z, footY, radius);
   }
 
   private resolveHorizontalCollision(x: number, z: number, footY: number, radius: number, height: number): [number, number] {
-    let rx = x;
-    let rz = z;
-    const headY = footY + height;
-    const stepClearance = footY + 0.65;
-
-    for (const col of this.level.colliders) {
-      if (col.maxY <= stepClearance || col.minY >= headY) continue;
-
-      const closestX = THREE.MathUtils.clamp(rx, col.minX, col.maxX);
-      const closestZ = THREE.MathUtils.clamp(rz, col.minZ, col.maxZ);
-      const dx = rx - closestX;
-      const dz = rz - closestZ;
-      const distSq = dx * dx + dz * dz;
-
-      if (distSq < radius * radius) {
-        const dist = Math.sqrt(distSq);
-        if (dist > 0.0001) {
-          const push = radius - dist;
-          rx += (dx / dist) * push;
-          rz += (dz / dist) * push;
-        } else {
-          // Inside AABB fallback: push out smallest axis
-          const penL = Math.abs(rx - col.minX);
-          const penR = Math.abs(col.maxX - rx);
-          const penT = Math.abs(rz - col.minZ);
-          const penB = Math.abs(col.maxZ - rz);
-          const minPen = Math.min(penL, penR, penT, penB);
-          if (minPen === penL) rx = col.minX - radius;
-          else if (minPen === penR) rx = col.maxX + radius;
-          else if (minPen === penT) rz = col.minZ - radius;
-          else rz = col.maxZ + radius;
-        }
-      }
-    }
-
-    // Clamp to outer block safety perimeter for the active level
-    const b = this.level.bounds;
-    rx = THREE.MathUtils.clamp(rx, b.minX, b.maxX);
-    rz = THREE.MathUtils.clamp(rz, b.minZ, b.maxZ);
-    return [rx, rz];
+    return resolveHorizontalCollisionShared(
+      this.level.colliders,
+      this.level.bounds,
+      x,
+      z,
+      footY,
+      radius,
+      height,
+      _collPairOut,
+    );
   }
 
   // ===========================================================================
@@ -4044,6 +4598,33 @@ export class NukeGameEngine {
     updateDoorAndSecrets(interactCtx, dt);
     updateInteractables(interactCtx, dt);
 
+    // Fixed 60 Hz deterministic simulation accumulator (platforms, player physics, AI, projectiles)
+    this.simAccum = Math.min(this.simAccum + dt, FIXED_SIM_DT * 4);
+    while (this.simAccum >= FIXED_SIM_DT) {
+      this.simAccum -= FIXED_SIM_DT;
+      if (this.phase !== 'playing') break;
+      this.stepSimulationFixed(FIXED_SIM_DT);
+    }
+
+    this.updateViewmodel(dt);
+    this.updateFX(dt);
+    this.updateCameraTransform(dt);
+
+    // Throttled HUD sync (25 Hz while Automap is open for smooth player arrow, 12.5 Hz otherwise)
+    this.hudEmitAccum += dt;
+    const hudInterval = this.automapOpen ? 0.04 : 0.08;
+    if (this.hudEmitAccum >= hudInterval) {
+      this.hudEmitAccum = 0;
+      this.emitHud();
+    }
+  }
+
+  private stepSimulationFixed(dt: number): void {
+    if (this.isMultiplayer && this.netClient) {
+      this.stepMultiplayerFixed(dt);
+      return;
+    }
+    const interactCtx = this.getInteractablesContext();
     this.updateMovingPlatformsAndRiders(dt);
     this.updatePlayerMovement(dt);
     this.inventory.update(
@@ -4063,7 +4644,6 @@ export class NukeGameEngine {
         this.inventory.holoDecoy.y + Math.sin(this.titleTime * 4.5) * 0.04;
     }
     this.updateShrunkStomp();
-    this.updateViewmodel(dt);
     updateEnemiesAI(this.getEnemyAIContext(), dt);
     updateBarrels(interactCtx, dt);
     this.updateHazardZones(dt);
@@ -4097,15 +4677,306 @@ export class NukeGameEngine {
     this.updateTripbombs(dt);
     updatePickups(interactCtx);
     updateInteractPrompt(interactCtx);
-    this.updateFX(dt);
-    this.updateCameraTransform(dt);
+  }
 
-    // Throttled HUD sync (25 Hz while Automap is open for smooth player arrow, 12.5 Hz otherwise)
-    this.hudEmitAccum += dt;
-    const hudInterval = this.automapOpen ? 0.04 : 0.08;
-    if (this.hudEmitAccum >= hudInterval) {
-      this.hudEmitAccum = 0;
-      this.emitHud();
+  private stepMultiplayerFixed(dt: number): void {
+    const client = this.netClient;
+    if (!client) return;
+
+    const keys = this.input.keysHeld;
+    const turnSpeed = 2.15;
+    if (this.input.isActionHeld('turnLeft') || keys.has('KeyQ')) {
+      const step = turnSpeed * dt;
+      this.playerYaw += step;
+      this.pendingLookDeltaX -= step;
+    }
+    if (this.input.isActionHeld('turnRight')) {
+      const step = turnSpeed * dt;
+      this.playerYaw -= step;
+      this.pendingLookDeltaX += step;
+    }
+
+    let moveForward = 0;
+    let moveRight = 0;
+    if (this.input.isActionHeld('moveForward')) moveForward += 1;
+    if (this.input.isActionHeld('moveBackward')) moveForward -= 1;
+    if (this.input.isActionHeld('moveRight')) moveRight += 1;
+    if (this.input.isActionHeld('moveLeft')) moveRight -= 1;
+
+    const crouchHeld = this.input.isActionHeld('crouchHold') || keys.has('ControlRight');
+    const wantsCrouch = crouchHeld || this.crouchToggled;
+    const sprint =
+      (this.input.isActionHeld('sprint') || keys.has('ShiftRight')) && !wantsCrouch;
+    const jump = this.input.isActionHeld('jump');
+    const fire = this.mpFireQueued || this.input.mouseDownLeft || keys.has('KeyJ');
+    this.mpFireQueued = false;
+
+    client.sendAndPredictInput({
+      moveForward,
+      moveRight,
+      yaw: this.playerYaw,
+      pitch: this.playerPitch,
+      sprint,
+      jump,
+      crouch: wantsCrouch,
+      fire,
+      weapon: this.activeWeapon,
+    });
+
+    const ps = client.predictedState;
+    this.playerX = ps.x;
+    this.playerY = ps.y;
+    this.playerZ = ps.z;
+    this.playerVx = ps.vx;
+    this.playerVy = ps.vy;
+    this.playerVz = ps.vz;
+    this.grounded = ps.grounded;
+    this.crouchBlend = ps.crouchBlend;
+    this.currentPlayerHeight = this.mpShrunk ? 0.72 : ps.currentHeight;
+    this.currentEyeHeight = this.mpShrunk ? 0.56 : ps.currentEyeHeight;
+    this.underwater = ps.underwater;
+    this.headSubmerged = ps.headSubmerged;
+
+    // Sync Co-op door open state from server progress
+    const coopProg = client.getCoopProgress();
+    if (coopProg) {
+      this.hasBlueKey = coopProg.blueKey;
+      this.hasRedKey = coopProg.redKey;
+      if (coopProg.doorUnlocked && !this.doorUnlocked) {
+        this.doorUnlocked = true;
+        this.audio.playDoorSlide();
+        const doorMat = this.level.doorMesh.material as THREE.MeshStandardMaterial;
+        doorMat.map = this.textures.securityDoorOpen;
+        doorMat.emissive.setHex(0x16a34a);
+        doorMat.needsUpdate = true;
+        this.level.doorLight.color.setHex(0x22c55e);
+        this.level.doorCollider.minY = -20;
+        this.level.doorCollider.maxY = -19;
+      }
+      if (this.doorUnlocked && this.doorOpenAmount < 1) {
+        this.doorOpenAmount = Math.min(1, this.doorOpenAmount + dt * 2.2);
+        this.level.doorMesh.position.y = this.level.doorPos.baseY + this.doorOpenAmount * 3.8;
+      }
+    }
+
+    const speedHoriz = Math.hypot(this.playerVx, this.playerVz);
+    const speedRatio = THREE.MathUtils.clamp(speedHoriz / 8.6, 0, 1.42);
+    const targetFov = sprint && speedHoriz > 0.5 ? 82 : 76;
+    this.currentFov = THREE.MathUtils.damp(this.currentFov, targetFov, 9, dt);
+    const targetBobAmp = this.grounded && speedHoriz > 0.35 ? speedRatio : 0;
+    this.headBobAmount = THREE.MathUtils.damp(this.headBobAmount, targetBobAmp, 11, dt);
+    this.cameraLandDip = THREE.MathUtils.damp(this.cameraLandDip, 0, 13, dt);
+    this.stepImpactPulse = THREE.MathUtils.damp(this.stepImpactPulse, 0, 16, dt);
+
+    if (this.grounded && speedHoriz > 0.35) {
+      const cadence = 4.6 + speedRatio * 5.9;
+      this.walkBobPhase += dt * cadence;
+      if (this.walkBobPhase - this.lastStepPhase >= Math.PI) {
+        this.lastStepPhase = this.walkBobPhase;
+        this.stepImpactPulse = Math.min(1, 0.45 + speedRatio * 0.42);
+        this.audio.playFootstep();
+      }
+    }
+    const stepWaveY =
+      -Math.abs(Math.sin(this.walkBobPhase)) * 0.072 + Math.sin(this.walkBobPhase * 2) * 0.022;
+    this.headBobY = stepWaveY * this.headBobAmount - this.stepImpactPulse * 0.02;
+    this.headBobX = Math.cos(this.walkBobPhase) * 0.042 * this.headBobAmount;
+    this.headBobRoll = Math.cos(this.walkBobPhase) * 0.012 * this.headBobAmount;
+
+    this.syncRemoteEntities();
+  }
+
+  private syncRemoteEntities(): void {
+    const client = this.netClient;
+    if (!client) return;
+    this.ensureRemoteSharedAssets();
+
+    // 1. Remote players (8-angle Hero sprite + Nameplate)
+    const remotes = client.getInterpolatedRemotePlayers();
+    const seenIds = new Set<string>();
+    for (let i = 0; i < remotes.length; i++) {
+      const rp = remotes[i];
+      seenIds.add(rp.id);
+      let rig = this.remotePlayerMeshes.get(rp.id);
+      if (!rig) {
+        rig = createMultiplayerPlayerSprite(this.textures, rp.name, rp.isHost);
+        this.remotePlayerGroup.add(rig.root);
+        this.remotePlayerMeshes.set(rp.id, rig);
+      }
+      rig.root.visible = rp.alive;
+      rig.root.position.set(rp.x, rp.y, rp.z);
+      if (rp.alive) {
+        updateMultiplayerPlayerSprite(
+          rig,
+          this.camera.position.x,
+          this.camera.position.z,
+          rp.yaw,
+          rp.vx * rp.vx + rp.vz * rp.vz,
+          this.titleTime,
+          rp.shrunk,
+          rp.invuln,
+        );
+      }
+    }
+    for (const [id, rig] of this.remotePlayerMeshes.entries()) {
+      if (!seenIds.has(id)) {
+        this.remotePlayerGroup.remove(rig.root);
+        rig.spriteGeo.dispose();
+        rig.spriteMat.dispose();
+        rig.nameplateMat.dispose();
+        rig.nameplateTex.dispose();
+        this.remotePlayerMeshes.delete(id);
+      }
+    }
+
+    // 2. Projectiles
+    const projs = client.getProjectiles();
+    const seenProjIds = new Set<number>();
+    for (let i = 0; i < projs.length; i++) {
+      const pr = projs[i];
+      seenProjIds.add(pr.id);
+      let mesh = this.remoteProjMeshes.get(pr.id);
+      if (!mesh) {
+        mesh = new THREE.Mesh(this.remoteProjGeo!, this.remoteProjMat!);
+        this.remotePlayerGroup.add(mesh);
+        this.remoteProjMeshes.set(pr.id, mesh);
+      }
+      mesh.position.set(pr.x, pr.y, pr.z);
+    }
+    for (const [pid, mesh] of this.remoteProjMeshes.entries()) {
+      if (!seenProjIds.has(pid)) {
+        this.remotePlayerGroup.remove(mesh);
+        this.remoteProjMeshes.delete(pid);
+      }
+    }
+
+    // 3. Pickups
+    const serverPickups = client.getPickups();
+    const seenPickupIds = new Set<number>();
+    for (let i = 0; i < serverPickups.length; i++) {
+      const pk = serverPickups[i];
+      seenPickupIds.add(pk.id);
+      let entry = this.remotePickupMeshes.get(pk.id);
+      if (!entry) {
+        const mesh = createPickupModel(pk.type as PickupType);
+        this.remotePlayerGroup.add(mesh);
+        entry = { mesh, type: pk.type };
+        this.remotePickupMeshes.set(pk.id, entry);
+      }
+      entry.mesh.visible = pk.active;
+      if (pk.active) {
+        entry.mesh.position.set(
+          pk.x,
+          pk.y + 0.55 + Math.sin(this.titleTime * 3.2 + pk.id) * 0.08,
+          pk.z,
+        );
+        entry.mesh.rotation.y = this.titleTime * 2.1;
+      }
+    }
+    for (const [pkId, entry] of this.remotePickupMeshes.entries()) {
+      if (!seenPickupIds.has(pkId)) {
+        this.remotePlayerGroup.remove(entry.mesh);
+        disposeDynamicObject(entry.mesh, this.projAssets);
+        this.remotePickupMeshes.delete(pkId);
+      }
+    }
+
+    // 4. Pipe Bombs
+    const pipes = client.getPipeBombs();
+    const seenPipeIds = new Set<number>();
+    for (let i = 0; i < pipes.length; i++) {
+      const pb = pipes[i];
+      seenPipeIds.add(pb.id);
+      let g = this.remotePipeBombMeshes.get(pb.id);
+      if (!g) {
+        g = new THREE.Group();
+        const cyl = new THREE.Mesh(this.remotePipeGeo!, this.remotePipeMat!);
+        const led = new THREE.Mesh(this.remoteProjGeo!, this.remoteProjMat!);
+        led.scale.setScalar(0.35);
+        led.position.y = 0.2;
+        g.add(cyl, led);
+        this.remotePlayerGroup.add(g);
+        this.remotePipeBombMeshes.set(pb.id, g);
+      }
+      g.position.set(pb.x, pb.y, pb.z);
+      g.rotation.y += 0.04;
+    }
+    for (const [pbId, g] of this.remotePipeBombMeshes.entries()) {
+      if (!seenPipeIds.has(pbId)) {
+        this.remotePlayerGroup.remove(g);
+        this.remotePipeBombMeshes.delete(pbId);
+      }
+    }
+
+    // 5. Laser Tripbombs
+    const trips = client.getTripbombs();
+    const seenTripIds = new Set<number>();
+    for (let i = 0; i < trips.length; i++) {
+      const tb = trips[i];
+      seenTripIds.add(tb.id);
+      let entry = this.remoteTripbombMeshes.get(tb.id);
+      if (!entry) {
+        const group = new THREE.Group();
+        const box = new THREE.Mesh(this.remoteTripBoxGeo!, this.remoteTripBoxMat!);
+        const beam = new THREE.Mesh(this.remoteTripBeamGeo!, this.remoteTripBeamMat!);
+        group.add(box, beam);
+        this.remotePlayerGroup.add(group);
+        entry = { group, box, beam };
+        this.remoteTripbombMeshes.set(tb.id, entry);
+      }
+      entry.box.position.set(tb.x, tb.y, tb.z);
+      const midX = (tb.x + tb.endX) * 0.5;
+      const midY = (tb.y + tb.endY) * 0.5;
+      const midZ = (tb.z + tb.endZ) * 0.5;
+      const dist = Math.hypot(tb.endX - tb.x, tb.endY - tb.y, tb.endZ - tb.z);
+      entry.beam.visible = tb.armed;
+      entry.beam.position.set(midX, midY, midZ);
+      entry.beam.scale.set(1, 1, Math.max(0.1, dist));
+      entry.beam.lookAt(tb.endX, tb.endY, tb.endZ);
+    }
+    for (const [tbId, entry] of this.remoteTripbombMeshes.entries()) {
+      if (!seenTripIds.has(tbId)) {
+        this.remotePlayerGroup.remove(entry.group);
+        this.remoteTripbombMeshes.delete(tbId);
+      }
+    }
+
+    // 6. Co-op Enemies
+    const coopEnemies = client.getCoopEnemies();
+    const seenEnemyIds = new Set<number>();
+    for (let i = 0; i < coopEnemies.length; i++) {
+      const ce = coopEnemies[i];
+      seenEnemyIds.add(ce.id);
+      let rig = this.remoteCoopEnemyMeshes.get(ce.id);
+      if (!rig) {
+        rig = createEnemyModel(ce.type as EnemyType, this.textures);
+        this.remotePlayerGroup.add(rig.root);
+        this.remoteCoopEnemyMeshes.set(ce.id, rig);
+      }
+      rig.root.visible = ce.alive;
+      rig.root.position.set(ce.x, ce.y, ce.z);
+      if (ce.alive) {
+        rig.root.scale.setScalar(ce.shrunk ? 0.35 : 1.0);
+        rig.freezeShell.visible = ce.frozen;
+        updateEnemySpriteView(
+          rig,
+          ce.type as EnemyType,
+          this.camera.position.x,
+          this.camera.position.z,
+          ce.yaw,
+          this.titleTime,
+          true,
+          false,
+          ce.frozen,
+        );
+      }
+    }
+    for (const [eid, rig] of this.remoteCoopEnemyMeshes.entries()) {
+      if (!seenEnemyIds.has(eid)) {
+        this.remotePlayerGroup.remove(rig.root);
+        disposeDynamicObject(rig.root, this.projAssets);
+        this.remoteCoopEnemyMeshes.delete(eid);
+      }
     }
   }
 
@@ -5342,6 +6213,22 @@ export class NukeGameEngine {
         d.mat.opacity = d.baseOpacity * (remaining / 6.0);
       }
     }
+
+    // Decay MP directional damage indicator arcs & expire old kill-feed lines
+    if (this.mpDamageArcs.length > 0) {
+      for (let i = this.mpDamageArcs.length - 1; i >= 0; i--) {
+        this.mpDamageArcs[i].alpha -= dt * 1.45;
+        if (this.mpDamageArcs[i].alpha <= 0) {
+          this.mpDamageArcs.splice(i, 1);
+        }
+      }
+    }
+    if (this.mpKillFeed.length > 0) {
+      const cutoff = Date.now() - 6500;
+      if (this.mpKillFeed[0].ts < cutoff) {
+        this.mpKillFeed = this.mpKillFeed.filter((k) => k.ts >= cutoff);
+      }
+    }
   }
 
   // ===========================================================================
@@ -5985,6 +6872,50 @@ export class NukeGameEngine {
       loadingSector: this.loadingSector,
       saveSlots: getSaveSlotSummaries(SECTORS.map((s) => s.title)),
       unlockedMaxSector: getUnlockedMaxSector(),
+      netStatus: this.netStatus,
+      netPingMs: this.netClient?.getPingMs() ?? 0,
+      netRoomCode: this.isMultiplayer && this.netClient ? this.netClient.getRoomCode() : null,
+      netPlayerCount: this.isMultiplayer && this.netClient ? this.netClient.getPlayerCount() : 0,
+      netError: this.netError,
+      mpPlayerId: this.netClient?.getPlayerId() ?? null,
+      mpIsHost: this.mpIsHost,
+      mpHostId: this.mpHostId,
+      mpPhase: this.mpPhase,
+      mpSettings: {
+        mode: this.mpSettings.mode,
+        arenaId: this.mpSettings.arenaId,
+        fragLimit: this.mpSettings.fragLimit,
+        timeLimitSec: this.mpSettings.timeLimitSec,
+        weaponRespawn: this.mpSettings.weaponRespawn,
+        allowLateJoin: this.mpSettings.allowLateJoin,
+      },
+      mpLobbyPlayers: this.mpLobbyPlayers,
+      mpStandings:
+        this.mpPhase === 'ended'
+          ? this.mpStandings
+          : (this.netClient?.getStandings() ?? []).map((s) => ({
+              id: s.id,
+              name: s.name,
+              isHost: s.isHost,
+              muted: s.muted,
+              kills: s.kills,
+              deaths: s.deaths,
+              pingMs: s.pingMs,
+            })),
+      mpMatchEndReason: this.mpMatchEndReason,
+      mpWinnerName: this.mpWinnerName,
+      mpTimeRemainingSec: this.netClient?.getMatchTimeRemainingSec() ?? null,
+      mpKillFeed: this.mpKillFeed,
+      mpChatMessages: this.mpChatMessages,
+      mpChatOpen: this.mpChatOpen,
+      mpScoreboardOpen: this.mpScoreboardOpen,
+      mpDamageArcs: this.mpDamageArcs,
+      mpPacketLossPct: this.netClient?.getPacketLossPct() ?? 0,
+      mpRespawnTimer: this.mpRespawnTimer,
+      mpInvuln: this.mpInvuln,
+      mpShrunk: this.mpShrunk,
+      mpCoopProgress: this.netClient?.getCoopProgress() ?? null,
+      mpKickedReason: this.mpKickedReason,
     });
   }
 
@@ -6056,6 +6987,7 @@ export class NukeGameEngine {
     this.disposed = true;
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
+    this.disconnectMultiplayerInternal();
 
     this.input.dispose();
     window.removeEventListener('resize', this.onResize);
@@ -6068,6 +7000,15 @@ export class NukeGameEngine {
     }
 
     this.clearDynamicEntities();
+    this.remoteHeadGeo?.dispose();
+    this.remoteTorsoGeo?.dispose();
+    this.remoteLimbGeo?.dispose();
+    this.remoteGunGeo?.dispose();
+    this.remoteHeadMat?.dispose();
+    this.remoteBootMat?.dispose();
+    this.remoteGunMat?.dispose();
+    this.remoteProjGeo?.dispose();
+    this.remoteProjMat?.dispose();
     disposeSharedProjectileAssets(this.projAssets);
     disposeDynamicObject(this.viewmodel.root);
 

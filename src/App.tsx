@@ -155,6 +155,11 @@ const INITIAL_HUD: HudSnapshot = {
   loadingSector: false,
   saveSlots: [],
   unlockedMaxSector: 0,
+  netStatus: 'offline',
+  netPingMs: 0,
+  netRoomCode: null,
+  netPlayerCount: 0,
+  netError: null,
 };
 
 export default function App() {
@@ -273,6 +278,13 @@ export default function App() {
   const handleLoadAudioSlot = async (slot: CustomAudioSlot, file: File) =>
     (await engineRef.current?.loadCustomAudioSlot(slot, file)) ?? false;
   const handleClearAudio = () => engineRef.current?.clearCustomAudio();
+  const handleConnectMultiplayer = (url: string, roomCode: string, playerName: string) => {
+    bloodOverlayRef.current?.clear();
+    engineRef.current?.connectMultiplayer(url, roomCode, playerName);
+  };
+  const handleDisconnectMultiplayer = () => {
+    engineRef.current?.disconnectMultiplayer();
+  };
 
   if (webglError || webglContextLost) {
     return (
@@ -359,6 +371,8 @@ export default function App() {
         onTallyTick={handleTallyTick}
         onSetRebindCaptureActive={handleSetRebindCaptureActive}
         onSetCrosshairStyle={handleSetCrosshairStyle}
+        onConnectMultiplayer={handleConnectMultiplayer}
+        onDisconnectMultiplayer={handleDisconnectMultiplayer}
       />
 
       {hud.phase === 'credits' && (

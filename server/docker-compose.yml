@@ -1,0 +1,20 @@
+services:
+  nuke-netcode-server:
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    container_name: nuke-em-3d-netcode
+    restart: unless-stopped
+    ports:
+      - "${NETCODE_PORT:-3001}:3001"
+    environment:
+      NETCODE_PORT: 3001
+      NETCODE_HOST: 0.0.0.0
+      NETCODE_MAX_ROOMS: ${NETCODE_MAX_ROOMS:-64}
+      NETCODE_RATE_LIMIT: ${NETCODE_RATE_LIMIT:-120}
+      NETCODE_ALLOWED_ORIGINS: ${NETCODE_ALLOWED_ORIGINS:-}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3001/health"]
+      interval: 20s
+      timeout: 3s
+      retries: 3

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'nuke-em-3d-v7b-cache';
+const CACHE_NAME = 'nuke-em-3d-v9a-cache';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
@@ -33,6 +33,20 @@ self.addEventListener('activate', (event) => {
 
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
+  const reqUrl = new URL(event.request.url);
+  if (reqUrl.origin !== self.location.origin) return;
+  const p = reqUrl.pathname;
+  // Never intercept or cache Vite dev server modules / dependencies
+  if (
+    p.startsWith('/src/') ||
+    p.startsWith('/shared/') ||
+    p.startsWith('/node_modules/') ||
+    p.startsWith('/@') ||
+    p.endsWith('.ts') ||
+    p.endsWith('.tsx')
+  ) {
+    return;
+  }
   event.respondWith(
     caches.match(event.request).then((cachedResponse) => {
       if (cachedResponse) {

@@ -55,6 +55,7 @@ export const ENEMY_ATLAS_ROW: Record<EnemyType, number> = {
   sentry: 5,
   boss: 6,
 };
+export const HERO_ATLAS_ROW = 7;
 
 function finalizeTexture(
   canvas: HTMLCanvasElement,
@@ -1117,12 +1118,23 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
 
   const drawRearSilhouetteOverlay = (
     ctx: CanvasRenderingContext2D,
-    type: EnemyType,
+    type: EnemyType | 'hero',
     isOblique: boolean,
   ): void => {
     const cx = ENEMY_ATLAS_CELL * 0.5 + (isOblique ? -4 : 0);
     ctx.save();
-    if (type === 'trooper') {
+    if (type === 'hero') {
+      // Red bandana tails & armored tactical vest backplate
+      ctx.fillStyle = '#dc2626';
+      ctx.fillRect(cx - 10, 14, 20, 12);
+      ctx.fillRect(cx + 2, 24, 6, 12);
+      ctx.fillStyle = '#334155';
+      ctx.fillRect(cx - 18, 34, 36, 38);
+      ctx.fillStyle = '#eab308';
+      ctx.fillRect(cx - 14, 40, 28, 6);
+      ctx.fillStyle = '#0f172a';
+      ctx.fillRect(cx - 10, 48, 20, 18);
+    } else if (type === 'trooper') {
       // Twin rocket jetpack canisters & dark lizard helmet shell
       ctx.fillStyle = '#334155';
       ctx.fillRect(cx - 18, 34, 36, 38);
@@ -1211,8 +1223,11 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
     ctx.restore();
   };
 
-  const populateAtlasEnemyRow = (type: EnemyType, srcCanvas: HTMLCanvasElement): void => {
-    const row = ENEMY_ATLAS_ROW[type];
+  const populateAtlasRow = (
+    row: number,
+    type: EnemyType | 'hero',
+    srcCanvas: HTMLCanvasElement,
+  ): void => {
     const cell = ENEMY_ATLAS_CELL;
     const pad = 2;
     const inner = cell - pad * 2;
@@ -1342,6 +1357,10 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
       }
     }
     enemySpriteAtlas.needsUpdate = true;
+  };
+
+  const populateAtlasEnemyRow = (type: EnemyType, srcCanvas: HTMLCanvasElement): void => {
+    populateAtlasRow(ENEMY_ATLAS_ROW[type], type, srcCanvas);
   };
 
   const makeChromaSpriteTexture = (
@@ -1889,6 +1908,61 @@ export function createProceduralTextures(renderer: THREE.WebGLRenderer): Procedu
     populateAtlasEnemyRow(kind, sc);
     return track(tex);
   };
+
+  const populateHeroAtlasSprite = (): void => {
+    const [hc, hctx] = makeCanvas(384, 512);
+    // Ground shadow
+    hctx.fillStyle = 'rgba(0,0,0,0.48)';
+    hctx.beginPath();
+    hctx.ellipse(192, 488, 92, 18, 0, 0, Math.PI * 2);
+    hctx.fill();
+    // Boots
+    hctx.fillStyle = '#1e293b';
+    hctx.fillRect(122, 422, 54, 62);
+    hctx.fillRect(208, 422, 54, 62);
+    hctx.fillStyle = '#475569';
+    hctx.fillRect(120, 462, 58, 22);
+    hctx.fillRect(206, 462, 58, 22);
+    // Jeans / Tactical Pants
+    hctx.fillStyle = '#1d4ed8';
+    hctx.fillRect(126, 294, 48, 134);
+    hctx.fillRect(210, 294, 48, 134);
+    // Utility belt + gold buckle
+    hctx.fillStyle = '#451a03';
+    hctx.fillRect(118, 268, 148, 28);
+    hctx.fillStyle = '#facc15';
+    hctx.fillRect(172, 270, 40, 24);
+    // Red tank & Kevlar vest
+    hctx.fillStyle = '#dc2626';
+    hctx.fillRect(116, 136, 152, 136);
+    hctx.fillStyle = '#1f2937';
+    hctx.fillRect(128, 148, 128, 108);
+    hctx.fillStyle = '#eab308';
+    hctx.fillRect(142, 166, 24, 54);
+    hctx.fillRect(218, 166, 24, 54);
+    // Muscular arms & assault rifle
+    hctx.fillStyle = '#f59e0b';
+    hctx.fillRect(82, 146, 36, 98);
+    hctx.fillRect(266, 146, 36, 98);
+    hctx.fillStyle = '#0f172a';
+    hctx.fillRect(156, 200, 128, 26);
+    hctx.fillStyle = '#94a3b8';
+    hctx.fillRect(256, 204, 48, 12);
+    // Head + Blonde flattop + Red headband + Dark shades
+    hctx.fillStyle = '#f59e0b';
+    hctx.fillRect(152, 56, 80, 82);
+    hctx.fillStyle = '#fde047';
+    hctx.fillRect(148, 26, 88, 36);
+    hctx.fillStyle = '#dc2626';
+    hctx.fillRect(148, 52, 88, 14);
+    hctx.fillStyle = '#09090b';
+    hctx.fillRect(158, 76, 68, 20);
+    hctx.fillStyle = '#94a3b8';
+    hctx.fillRect(162, 79, 26, 5);
+    hctx.fillRect(198, 79, 26, 5);
+    populateAtlasRow(HERO_ATLAS_ROW, 'hero', hc);
+  };
+  populateHeroAtlasSprite();
 
   const enemySprites: Record<EnemyType, THREE.CanvasTexture> = {
     pigcop: makeChromaSpriteTexture('pigcop', pigCopSpriteUrl, 'green', 384, 512),

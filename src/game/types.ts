@@ -493,6 +493,79 @@ export interface HudSnapshot {
     score?: number;
   }>;
   unlockedMaxSector: number;
+  netStatus?: 'offline' | 'connecting' | 'connected' | 'reconnecting' | 'error';
+  netPingMs?: number;
+  netRoomCode?: string | null;
+  netPlayerCount?: number;
+  netError?: string | null;
+  mpPlayerId?: string | null;
+  mpIsHost?: boolean;
+  mpHostId?: string;
+  mpPhase?: 'lobby' | 'playing' | 'ended';
+  mpSettings?: {
+    mode: 'deathmatch' | 'coop';
+    arenaId: string;
+    fragLimit: number;
+    timeLimitSec: number;
+    weaponRespawn: boolean;
+    allowLateJoin: boolean;
+  };
+  mpLobbyPlayers?: Array<{
+    id: string;
+    name: string;
+    isHost: boolean;
+    muted: boolean;
+    kills: number;
+    deaths: number;
+    pingMs: number;
+  }>;
+  mpStandings?: Array<{
+    id: string;
+    name: string;
+    isHost: boolean;
+    muted: boolean;
+    kills: number;
+    deaths: number;
+    pingMs: number;
+  }>;
+  mpMatchEndReason?: 'fragLimit' | 'timeLimit' | 'coopVictory' | 'hostEnded' | null;
+  mpWinnerName?: string | null;
+  mpTimeRemainingSec?: number | null;
+  mpKillFeed?: Array<{
+    id: number;
+    attackerName: string;
+    victimName: string;
+    weapon: string;
+    quip?: string;
+    ts: number;
+  }>;
+  mpChatMessages?: Array<{
+    id: number;
+    senderName: string;
+    text: string;
+    system?: boolean;
+    ts: number;
+  }>;
+  mpChatOpen?: boolean;
+  mpScoreboardOpen?: boolean;
+  mpDamageArcs?: Array<{
+    id: number;
+    angleRad: number;
+    alpha: number;
+  }>;
+  mpPacketLossPct?: number;
+  mpRespawnTimer?: number;
+  mpInvuln?: boolean;
+  mpShrunk?: boolean;
+  mpCoopProgress?: {
+    blueKey: boolean;
+    redKey: boolean;
+    doorUnlocked: boolean;
+    secretsFound: number;
+    enemiesKilled: number;
+    enemiesTotal: number;
+  } | null;
+  mpKickedReason?: string | null;
 }
 
 export interface AABBCollider {

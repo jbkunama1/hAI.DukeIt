@@ -1771,3 +1771,130 @@ export function createHoloDecoyModel(): THREE.Group {
   root.add(baseRing, legL, legR, torso, torsoWire, head, hair, shades, armR, beam);
   return root;
 }
+
+export interface MultiplayerPlayerRig {
+  root: THREE.Group;
+  spriteMesh: THREE.Mesh;
+  spriteMat: THREE.MeshStandardMaterial;
+  spriteGeo: THREE.PlaneGeometry;
+  nameplateSprite: THREE.Sprite;
+  nameplateMat: THREE.SpriteMaterial;
+  nameplateTex: THREE.CanvasTexture;
+  callsign: string;
+}
+
+function drawNameplateCanvas(name: string, isHost: boolean): HTMLCanvasElement {
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 56;
+  const ctx = c.getContext('2d')!;
+  ctx.clearRect(0, 0, c.width, c.height);
+  ctx.fillStyle = 'rgba(9, 13, 22, 0.78)';
+  ctx.fillRect(8, 8, 240, 40);
+  ctx.strokeStyle = isHost ? '#facc15' : '#38bdf8';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(8, 8, 240, 40);
+  ctx.font = 'bold 20px "Courier New", monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = isHost ? '#fde047' : '#f8fafc';
+  const label = isHost ? `★ ${name}` : name;
+  ctx.fillText(label.slice(0, 18), 128, 29);
+  return c;
+}
+
+export function createMultiplayerPlayerSprite(
+  textures: ProceduralTextureSet,
+  callsign: string,
+  isHost: boolean,
+): MultiplayerPlayerRig {
+  const root = new THREE.Group();
+  const spriteGeo = new THREE.PlaneGeometry(1.75, 2.25);
+  const spriteMat = new THREE.MeshStandardMaterial({
+    map: textures.enemySpriteAtlas,
+    emissive: 0xffffff,
+    emissiveMap: textures.enemySpriteAtlas,
+    emissiveIntensity: 0.42,
+    alphaTest: 0.4,
+    transparent: false,
+    side: THREE.DoubleSide,
+    roughness: 0.9,
+    metalness: 0.0,
+  });
+  const spriteMesh = new THREE.Mesh(spriteGeo, spriteMat);
+  spriteMesh.position.set(0, 1.08, 0);
+  root.add(spriteMesh);
+
+  const npCanvas = drawNameplateCanvas(callsign, isHost);
+  const nameplateTex = new THREE.CanvasTexture(npCanvas);
+  nameplateTex.colorSpace = THREE.SRGBColorSpace;
+  const nameplateMat = new THREE.SpriteMaterial({
+    map: nameplateTex,
+    transparent: true,
+    depthWrite: false,
+  });
+  const nameplateSprite = new THREE.Sprite(nameplateMat);
+  nameplateSprite.position.set(0, 2.38, 0);
+  nameplateSprite.scale.set(1.7, 0.38, 1);
+  root.add(nameplateSprite);
+
+  return {
+    root,
+    spriteMesh,
+    spriteMat,
+    spriteGeo,
+    nameplateSprite,
+    nameplateMat,
+    nameplateTex,
+    callsign,
+  };
+}
+
+export function updateMultiplayerPlayerSprite(
+  rig: MultiplayerPlayerRig,
+  camX: number,
+  camZ: number,
+  yaw: number,
+  speedSq: number,
+  animTime: number,
+  shrunk: boolean,
+  invuln: boolean,
+): void {
+  const dx = camX - rig.root.position.x;
+  const dz = camZ - rig.root.position.z;
+  const viewAngle = Math.atan2(dx, dz);
+  let relAngle = viewAngle - yaw;
+  relAngle = ((relAngle % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+  const dirBin = Math.floor((relAngle + Math.PI / 8) / (Math.PI / 4)) % 8;
+  const stride = speedSq > 0.25 ? (Math.floor(animTime * 8) % 2) : 0;
+  const col = dirBin * 2 + stride;
+
+  const uMin = (col * ENEMY_ATLAS_CELL + 2) / (ENEMY_ATLAS_COLS * ENEMY_ATLAS_CELL);
+  const uMax = ((col + 1) * ENEMY_ATLAS_CELL - 2) / (ENEMY_ATLAS_COLS * ENEMY_ATLAS_CELL);
+  const vMax = 1 - (HERO_ATLAS_ROW * ENEMY_ATLAS_CELL + 2) / (ENEMY_ATLAS_ROWS * ENEMY_ATLAS_CELL);
+  const vMin = 1 - ((HERO_ATLAS_ROW + 1) * ENEMY_ATLAS_CELL - 2) / (ENEMY_ATLAS_ROWS * ENEMY_ATLAS_CELL);
+
+  const uv = rig.spriteGeo.attributes.uv as THREE.BufferAttribute;
+  uv.setXY(0, uMin, vMax);
+  uv.setXY(1, uMax, vMax);
+  uv.setXY(2, uMin, vMin);
+  uv.setXY(3, uMax, vMin);
+  uv.needsUpdate = true;
+
+  // Billboard sprite plane toward camera horizontally
+  rig.spriteMesh.rotation.y = Math.atan2(dx, dz);
+
+  // Scale for Shrinker + blink highlight for spawn invulnerability
+  const s = shrunk ? 0.42 : 1.0;
+  rig.spriteMesh.scale.setScalar(s);
+  rig.spriteMesh.position.y = shrunk ? 0.48 : 1.08;
+  rig.nameplateSprite.position.y = shrunk ? 1.2 : 2.38;
+
+  if (invuln && Math.floor(animTime * 12) % 2 === 0) {
+    rig.spriteMat.emissive.setHex(0x38bdf8);
+    rig.spriteMat.emissiveIntensity = 0.85;
+  } else {
+    rig.spriteMat.emissive.setHex(0xffffff);
+    rig.spriteMat.emissiveIntensity = 0.42;
+  }
+}

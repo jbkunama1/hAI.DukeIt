@@ -20,6 +20,13 @@ export interface LevelTriggerDef {
   actions: LevelTriggerAction[];
 }
 
+export interface LevelSpawnPoint {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+}
+
 export interface LevelJsonSchema {
   schemaVersion: number;
   meta: {
@@ -30,7 +37,8 @@ export interface LevelJsonSchema {
     difficulty: 'letsRock' | 'comeGetSome' | 'damnImGood';
   };
   geometry: {
-    spawn: { x: number; y: number; z: number; yaw: number };
+    spawn: LevelSpawnPoint;
+    dmSpawns?: LevelSpawnPoint[];
     exitDoor: { x: number; z: number; baseY: number };
     floors: Array<{
       minX: number;
@@ -77,6 +85,27 @@ export function validateLevelJson(raw: unknown): { valid: boolean; errors: strin
   }
   if (!data.geometry || typeof data.geometry !== 'object') {
     errors.push('Missing "geometry" object with spawn and geometry definitions.');
+  } else {
+    const geom = data.geometry as Record<string, unknown>;
+    if (geom.dmSpawns !== undefined) {
+      if (!Array.isArray(geom.dmSpawns)) {
+        errors.push('"geometry.dmSpawns" must be an array of { x, y, z, yaw }.');
+      } else {
+        for (let i = 0; i < geom.dmSpawns.length; i++) {
+          const sp = geom.dmSpawns[i] as Record<string, unknown> | null;
+          if (
+            !sp ||
+            typeof sp.x !== 'number' ||
+            typeof sp.y !== 'number' ||
+            typeof sp.z !== 'number' ||
+            typeof sp.yaw !== 'number'
+          ) {
+            errors.push(`Invalid "geometry.dmSpawns[${i}]": expected numeric x, y, z, yaw.`);
+            break;
+          }
+        }
+      }
+    }
   }
   return { valid: errors.length === 0, errors };
 }

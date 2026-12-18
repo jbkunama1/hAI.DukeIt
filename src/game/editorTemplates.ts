@@ -12,6 +12,12 @@ export const EDITOR_TEMPLATES: Record<string, LevelJsonSchema> = {
     },
     geometry: {
       spawn: { x: 0, y: 0, z: 12, yaw: 0 },
+      dmSpawns: [
+        { x: 0, y: 0, z: 12, yaw: 0 },
+        { x: 0, y: 0, z: -24, yaw: Math.PI },
+        { x: -7, y: 0, z: -6, yaw: -Math.PI * 0.5 },
+        { x: 7, y: 0, z: -6, yaw: Math.PI * 0.5 },
+      ],
       exitDoor: { x: 0, z: -25, baseY: 0 },
       floors: [
         { minX: -10, maxX: 10, minZ: -30, maxZ: 15, y: 0 },
@@ -52,6 +58,14 @@ export const EDITOR_TEMPLATES: Record<string, LevelJsonSchema> = {
     },
     geometry: {
       spawn: { x: 0, y: 0, z: 18, yaw: 0 },
+      dmSpawns: [
+        { x: 0, y: 0, z: 16, yaw: 0 },
+        { x: 0, y: 0, z: -33, yaw: Math.PI },
+        { x: -12, y: 0, z: -9, yaw: -Math.PI * 0.5 },
+        { x: 12, y: 0, z: -9, yaw: Math.PI * 0.5 },
+        { x: -12, y: 0, z: 12, yaw: -Math.PI * 0.25 },
+        { x: 12, y: 0, z: -28, yaw: Math.PI * 0.75 },
+      ],
       exitDoor: { x: 0, z: -35, baseY: 0 },
       floors: [
         { minX: -16, maxX: 16, minZ: -38, maxZ: 20, y: 0 },
@@ -98,6 +112,12 @@ export const EDITOR_TEMPLATES: Record<string, LevelJsonSchema> = {
     },
     geometry: {
       spawn: { x: 0, y: 0, z: 18, yaw: 0 },
+      dmSpawns: [
+        { x: 0, y: 0, z: 16, yaw: 0 },
+        { x: 0, y: 0, z: -33, yaw: Math.PI },
+        { x: -8, y: 0, z: -4, yaw: 0 },
+        { x: 8, y: 0, z: -25, yaw: Math.PI },
+      ],
       exitDoor: { x: 0, z: -35, baseY: 0 },
       floors: [
         { minX: -12, maxX: 12, minZ: -38, maxZ: 20, y: 0 },

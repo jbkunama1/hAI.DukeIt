@@ -304,6 +304,33 @@ export const GameHud: React.FC<GameHudProps> = ({
               LOADING SECTOR...
             </div>
           )}
+          {hud.netStatus && hud.netStatus !== 'offline' && (
+            <div
+              className={`h-8 px-2.5 flex items-center gap-1.5 border-2 text-[10px] font-mono-hud font-black uppercase tracking-wider whitespace-nowrap ${
+                hud.netStatus === 'connected'
+                  ? 'border-cyan-400/90 text-cyan-300'
+                  : hud.netStatus === 'reconnecting' || hud.netStatus === 'connecting'
+                    ? 'border-amber-400 text-amber-300'
+                    : 'border-red-500 text-red-400'
+              }`}
+              style={{ backgroundColor: 'rgba(10, 14, 20, 0.9)' }}
+            >
+              <span>
+                {hud.netStatus === 'connected'
+                  ? `PING ${hud.netPingMs ?? 0}MS`
+                  : hud.netStatus === 'reconnecting'
+                    ? 'RECONNECTING...'
+                    : hud.netStatus === 'connecting'
+                      ? 'CONNECTING...'
+                      : 'NET ERROR'}
+              </span>
+              {hud.netRoomCode && (
+                <span className="text-zinc-400">
+                  · {hud.netRoomCode} ({hud.netPlayerCount ?? 1})
+                </span>
+              )}
+            </div>
+          )}
           {hud.godMode && (
             <div
               className="h-8 px-2.5 flex items-center border-2 border-emerald-400 text-[10px] font-mono-hud font-black uppercase tracking-widest text-emerald-300"

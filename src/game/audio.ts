@@ -496,14 +496,14 @@ export class RetroAudioEngine {
     return this.musicEnabled;
   }
 
-  public speakOneLiner(text: string, force = false): void {
+  public speakOneLiner(text: string, force = false, volumeScale = 1): void {
     if (this.muted || !this.voiceEnabled) return;
     const now = performance.now();
     if (!force && now - this.lastVoiceTime < 2200) return;
     this.lastVoiceTime = now;
 
     // Play user's custom Duke voice clip if loaded!
-    if (this.playCustomSfx('oneliner', 0.84)) {
+    if (this.playCustomSfx('oneliner', Math.max(0.08, 0.84 * volumeScale))) {
       return;
     }
 
@@ -514,8 +514,8 @@ export class RetroAudioEngine {
       utter.pitch = 0.56;
       utter.rate = 1.04;
       utter.volume = Math.max(
-        0.08,
-        Math.min(0.86, 0.72 * this.masterVolume * (0.35 + 0.65 * this.sfxVolume)),
+        0.04,
+        Math.min(0.86, 0.72 * volumeScale * this.masterVolume * (0.35 + 0.65 * this.sfxVolume)),
       );
       const voices = window.speechSynthesis.getVoices();
       const preferred = voices.find(

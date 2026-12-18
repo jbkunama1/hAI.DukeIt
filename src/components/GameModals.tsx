@@ -17,6 +17,7 @@ import {
   Keyboard,
   Monitor,
   AlertTriangle,
+  Users,
 } from 'lucide-react';
 import { CustomAudioSlot, DIFFICULTIES, Difficulty, HudSnapshot } from '../game/types';
 import { SECTORS } from '../game/sectors';
@@ -60,6 +61,8 @@ interface GameModalsProps {
   onTallyTick: (final?: boolean) => void;
   onSetRebindCaptureActive: (active: boolean) => void;
   onSetCrosshairStyle: (style: CrosshairStyle) => void;
+  onConnectMultiplayer: (url: string, roomCode: string, playerName: string) => void;
+  onDisconnectMultiplayer: () => void;
 }
 
 type SettingsTab = 'audio' | 'controls' | 'graphics';
@@ -119,8 +122,16 @@ export const GameModals: React.FC<GameModalsProps> = ({
   onTallyTick,
   onSetRebindCaptureActive,
   onSetCrosshairStyle,
+  onConnectMultiplayer,
+  onDisconnectMultiplayer,
 }) => {
   const [showAudioPack, setShowAudioPack] = useState(false);
+  const [showMultiplayerModal, setShowMultiplayerModal] = useState(false);
+  const [mpUrl, setMpUrl] = useState<string>(
+    () => (import.meta.env.VITE_NETCODE_URL as string | undefined) || 'ws://localhost:3001',
+  );
+  const [mpRoom, setMpRoom] = useState('ARENA1');
+  const [mpName, setMpName] = useState('Duke');
   const [saveLoadMode, setSaveLoadMode] = useState<'save' | 'load'>('save');
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('audio');
   const [listeningAction, setListeningAction] = useState<GameAction | null>(null);
@@ -1255,6 +1266,14 @@ export const GameModals: React.FC<GameModalsProps> = ({
               >
                 Continue / Load
               </button>
+              <button
+                type="button"
+                onClick={() => setShowMultiplayerModal(true)}
+                className="px-5 py-3.5 rounded-lg border border-cyan-500/70 bg-cyan-950/30 text-cyan-200 hover:text-white hover:border-cyan-400 text-sm font-semibold flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Users className="w-4 h-4 text-cyan-400" />
+                <span>Multiplayer Arena</span>
+              </button>
             </div>
           </div>
 
@@ -1285,6 +1304,113 @@ export const GameModals: React.FC<GameModalsProps> = ({
           </div>
         </div>
         {renderAudioPackOverlay()}
+        {showMultiplayerModal && (
+          <div
+            className="fixed inset-0 z-40 flex items-center justify-center p-4"
+            style={{ backgroundColor: 'rgba(7, 9, 14, 0.86)' }}
+          >
+            <div
+              className="w-full max-w-md rounded-xl border border-cyan-500/60 p-6 shadow-2xl"
+              style={{ backgroundColor: 'rgba(13, 16, 24, 0.98)' }}
+            >
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-[11px] font-mono-hud font-bold uppercase tracking-widest text-cyan-400">
+                    AUTHORITATIVE WEBSOCKET ARENA
+                  </div>
+                  <h2 className="font-display text-2xl font-bold text-zinc-100">
+                    Multiplayer Lobby
+                  </h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowMultiplayerModal(false)}
+                  className="p-1.5 rounded-lg border border-zinc-700 text-zinc-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="mt-4 space-y-3">
+                <label className="block">
+                  <span className="text-xs font-semibold text-zinc-300">Server WebSocket URL</span>
+                  <input
+                    type="text"
+                    value={mpUrl}
+                    onChange={(e) => setMpUrl(e.target.value)}
+                    placeholder="ws://localhost:3001"
+                    className="mt-1 w-full px-3 py-2 rounded-lg border border-zinc-700 bg-[#0b0e16] text-sm font-mono-hud text-zinc-100 focus:outline-none focus:border-cyan-400"
+                  />
+                </label>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <label className="block">
+                    <span className="text-xs font-semibold text-zinc-300">Room Code</span>
+                    <input
+                      type="text"
+                      value={mpRoom}
+                      maxLength={12}
+                      onChange={(e) => setMpRoom(e.target.value.toUpperCase())}
+                      placeholder="ARENA1"
+                      className="mt-1 w-full px-3 py-2 rounded-lg border border-zinc-700 bg-[#0b0e16] text-sm font-mono-hud text-zinc-100 uppercase focus:outline-none focus:border-cyan-400"
+                    />
+                  </label>
+
+                  <label className="block">
+                    <span className="text-xs font-semibold text-zinc-300">Callsign</span>
+                    <input
+                      type="text"
+                      value={mpName}
+                      maxLength={16}
+                      onChange={(e) => setMpName(e.target.value)}
+                      placeholder="Duke"
+                      className="mt-1 w-full px-3 py-2 rounded-lg border border-zinc-700 bg-[#0b0e16] text-sm font-mono-hud text-zinc-100 focus:outline-none focus:border-cyan-400"
+                    />
+                  </label>
+                </div>
+
+                {hud.netError && (
+                  <div className="px-3 py-2 rounded-lg border border-red-500/60 bg-red-950/40 text-xs font-mono-hud text-red-300">
+                    {hud.netError}
+                  </div>
+                )}
+
+                <p className="text-[11px] text-zinc-400 leading-relaxed">
+                  Arena: <strong className="text-zinc-200">E1L1 Hollywood Rooftops DM</strong> · 60 Hz Server Tick / 30 Hz Snapshots · Client Prediction &amp; 100 ms Interpolation.
+                </p>
+              </div>
+
+              <div className="mt-5 flex items-center justify-end gap-2.5">
+                {hud.netStatus && hud.netStatus !== 'offline' && (
+                  <button
+                    type="button"
+                    onClick={() => onDisconnectMultiplayer()}
+                    className="px-4 py-2 rounded-lg border border-red-500/70 text-red-300 hover:bg-red-950/40 text-xs font-semibold cursor-pointer"
+                  >
+                    Disconnect
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowMultiplayerModal(false)}
+                  className="px-4 py-2 rounded-lg border border-zinc-700 text-zinc-300 hover:text-white text-xs font-semibold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowMultiplayerModal(false);
+                    onConnectMultiplayer(mpUrl, mpRoom, mpName);
+                  }}
+                  className="px-5 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-zinc-950 font-display font-bold text-sm cursor-pointer"
+                >
+                  Join Arena
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </>
     );
   }
